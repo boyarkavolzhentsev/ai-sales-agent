@@ -14,6 +14,7 @@ def _columns(contact: ProspectContact) -> tuple[SqlValue, ...]:
     return (
         contact.company_id,
         contact.email,
+        contact.website_identity,
         to_utc_text(contact.created_at),
         to_utc_text(contact.updated_at),
         contact.version,
@@ -27,8 +28,8 @@ class SqliteProspectContactRepository:
 
     def add(self, contact: ProspectContact) -> None:
         self._tx.execute(
-            "INSERT INTO contacts (contact_id, company_id, email, created_at, updated_at, version, "
-            "data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO contacts (contact_id, company_id, email, website_identity, created_at, updated_at, "
+            "version, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (contact.contact_id, *_columns(contact)),
         )
 
@@ -42,6 +43,10 @@ class SqliteProspectContactRepository:
         )
         return load(ProspectContact, row)
 
+    def get_by_website_identity(self, identity: str) -> ProspectContact | None:
+        row = self._tx.fetch_one("SELECT data FROM contacts WHERE website_identity = ?", (identity,))
+        return load(ProspectContact, row)
+
     def list_by_company(self, company_id: str) -> list[ProspectContact]:
         rows = self._tx.fetch_all(
             "SELECT data FROM contacts WHERE company_id = ? ORDER BY created_at, contact_id",
@@ -52,8 +57,8 @@ class SqliteProspectContactRepository:
     def update(self, contact: ProspectContact, expected_version: int) -> None:
         require_next_version(contact.version, expected_version)
         cursor = self._tx.execute(
-            "UPDATE contacts SET company_id = ?, email = ?, created_at = ?, updated_at = ?, "
-            "version = ?, data = ? WHERE contact_id = ? AND version = ?",
+            "UPDATE contacts SET company_id = ?, email = ?, website_identity = ?, created_at = ?, "
+            "updated_at = ?, version = ?, data = ? WHERE contact_id = ? AND version = ?",
             (*_columns(contact), contact.contact_id, expected_version),
         )
         ensure_updated(

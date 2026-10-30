@@ -277,8 +277,8 @@ def _after_late_acceptance(uow: UnitOfWork, member: CampaignMember, now: datetim
     Stopping conditions that arose meanwhile win; only a still-eligible one resumes."""
     contact = uow.contacts.get(member.contact_id)
     company = uow.companies.get(contact.company_id) if contact is not None and contact.company_id else None
-    if contact is not None and evaluate_suppression(contact.email, company.domain if company else None,
-                                                    suppression_entries(uow, contact.email, company.domain if company else None),
+    if contact is not None and evaluate_suppression(contact.identity, company.domain if company else None,
+                                                    suppression_entries(uow, contact.identity, company.domain if company else None),
                                                     now) is not None:
         return M.SUPPRESSED, "DO_NOT_CONTACT"
     lead = uow.leads.get(member.lead_id or "")

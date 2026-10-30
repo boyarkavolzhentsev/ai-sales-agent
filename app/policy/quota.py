@@ -19,7 +19,7 @@ from pydantic import NonNegativeInt
 from app.core.enums import OutboundKind, OutboundStatus
 from app.core.models import Campaign, OutboundMessage
 from app.core.models.base import CoreModel
-from app.core.models.types import EmailAddress, EntityId
+from app.core.models.types import EntityId, ParticipantAddress
 from app.persistence.records import LedgerEntry, QuotaReservation, QuotaReservationState
 from app.policy.limits import LimitPolicy, ScopedDailyLimits, effective_max_follow_ups
 from app.policy.models import PolicyCheck, PolicyReason
@@ -43,7 +43,7 @@ class QuotaSnapshot(CoreModel):
 
     policy_date: date
     timezone: TimezoneName
-    mailbox: EmailAddress
+    mailbox: ParticipantAddress
     campaign_id: EntityId | None = None
     contact_id: EntityId
     global_counts: ScopeCounts

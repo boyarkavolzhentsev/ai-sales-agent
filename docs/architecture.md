@@ -8,6 +8,8 @@ AI Sales Agent is a human-in-the-loop sales automation system built around deter
 flowchart TB
     GmailIn[Gmail inbound] --> Sync[Mailbox sync]
     Sync --> Inbound[Inbound service]
+    WebIn[Website API] --> WebBox[Durable website inbox]
+    WebBox --> Inbound
     Inbound --> Knowledge[Knowledge / semantic RAG]
     Knowledge --> LLM[LLM contracts]
     LLM --> Validate[Deterministic validation]
@@ -17,6 +19,7 @@ flowchart TB
     Telegram --> Decision[Operator decision]
     Decision --> Dispatch[Dispatch policy + reconciliation]
     Dispatch --> GmailOut[Gmail outbound]
+    Dispatch --> WebOut[Website callback / polling]
 
     Recovery[Durable recovery jobs] --> LLM
     Follow[Conversation / follow-up] --> Orch
@@ -46,12 +49,17 @@ Implemented adapters:
 - Gemini LLM
 - OpenAI embeddings
 - Gemini embeddings
+- Website (signed HTTP API plus callback or polling)
 
 Provider-specific HTTP/API details do not leak into business packages.
 
 ### Provider-neutral contracts
 
-The domain consumes narrow interfaces for email transport, reconciliation, mailbox reading, LLM generation and embeddings.
+The domain consumes narrow interfaces for outbound transport, reconciliation, mailbox reading, LLM generation and embeddings.
+
+A conversation has a channel, `EMAIL` or `WEBSITE`, on its thread. Both enter Stage 6 as the same provider-neutral envelope, and Stage 8 picks the transport by the thread's channel. There is one sales pipeline. Campaigns and follow-ups are proactive and stay email-only.
+
+A contact has exactly one identity: an email address or, for an anonymous website visitor, a visitor identity. The latter is not an address and contains no `@`, so no mail path accepts it. No address is ever invented. DNC is one registry with a visitor scope.
 
 This keeps provider selection independent from sales logic.
 
@@ -95,11 +103,11 @@ Only configured private-chat identities may act as operators. Operator decisions
 
 ### Dispatch boundary
 
-Stage 8 owns outbound safety.
+Stage 8 owns outbound safety, on every channel.
 
 Before send it re-checks policy and durable state. A provider result may be `ACCEPTED`, `NOT_ACCEPTED` or `UNKNOWN`.
 
-`UNKNOWN` is reconciled later and is never treated as permission to blindly resend.
+`UNKNOWN` is reconciled later and is never treated as permission to blindly resend. The website contract has no reconciliation endpoint, so a website `UNKNOWN` stays unresolved for a person.
 
 ## Persistence
 
@@ -116,9 +124,10 @@ It stores:
 - mailbox sync cursors/failures;
 - AI enrichment recovery jobs;
 - knowledge metadata/facts/chunks;
-- embeddings and indexing claims.
+- embeddings and indexing claims;
+- website conversations and the durable website inbox.
 
-Migrations currently reach schema v13.
+Migrations currently reach schema v14.
 
 ## Durability model
 
@@ -135,7 +144,9 @@ Examples:
 
 ## Runtime model
 
-V1 intentionally uses one-shot commands instead of an always-running daemon.
+V1 intentionally uses one-shot commands instead of an always-running daemon for all business work.
+
+The one long-running process is the optional website API (`python -m app.runtime web`). It authenticates, validates, stores durably and answers `202`, and runs no business logic and no background loop. It builds no runtime, so it starts without contacting any provider.
 
 A scheduler can invoke:
 
@@ -156,6 +167,7 @@ The service tick runs:
 
 ```text
 email-sync
+→ website-sync
 → ai-recovery
 → operator-sync
 → tick
@@ -165,13 +177,14 @@ This keeps failure/restart semantics observable and testable.
 
 ## Production assumptions
 
-- one deployment per company;
+- one deployment per company, optionally several websites of that company;
 - one Gmail mailbox environment;
 - one Telegram operator set;
 - one SQLite database on persistent storage;
 - semantic embeddings required in production;
 - no horizontal scaling of multiple hosts against one local SQLite file;
-- no autonomous web research;
+- one web worker;
+- no autonomous web research, crawling or browsing: the agent never fetches a URL a visitor supplied;
 - no auto-send without operator approval.
 
 ## Recovery scenarios validated by tests
@@ -183,4 +196,4 @@ This keeps failure/restart semantics observable and testable.
 - interrupted semantic indexing;
 - overlapping scheduler passes.
 
-See [deployment.md](deployment.md) for the operational runbook.
+See [deployment.md](deployment.md) for the operational runbook and [website-integration.md](website-integration.md) for the website channel.

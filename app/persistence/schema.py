@@ -631,3 +631,52 @@ V13_KNOWLEDGE_EMBEDDINGS_SCHEMA: tuple[str, ...] = (
     ) STRICT""",
     "CREATE INDEX knowledge_embedding_claims_token_idx ON knowledge_embedding_claims (claim_token)",
 )
+
+
+# ---- v14: the website channel (Stage 21) -----------------------------------------------------
+# An anonymous website visitor has no email, so ``contacts.email`` becomes optional and a contact
+# has exactly one of email / website_identity (no fake address is ever stored). The rebuild keeps
+# every row; other tables reference contacts by contact_id, which does not change.
+# ``website_conversations`` binds the website's conversation id to one visitor and one participant
+# identity. ``website_messages`` is the durable inbox the HTTP process writes and service-tick
+# drains: UNIQUE (provider, external_message_id) is the business idempotency; a CLAIMED row's
+# ``due_at`` is its lease expiry. Delivery has no table of its own: it is Stage 8's
+# dispatch_attempts. Secrets, signatures and auth headers are never stored.
+V14_WEBSITE_CHANNEL_SCHEMA: tuple[str, ...] = (
+    f"""CREATE TABLE contacts_v14 (
+        contact_id TEXT PRIMARY KEY,
+        company_id TEXT REFERENCES companies (company_id),
+        email TEXT UNIQUE,
+        website_identity TEXT UNIQUE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        {_VERSIONED_DATA},
+        CHECK ((email IS NULL) <> (website_identity IS NULL))
+    ) STRICT""",
+    """INSERT INTO contacts_v14 (contact_id, company_id, email, website_identity, created_at, updated_at, version, data)
+        SELECT contact_id, company_id, email, NULL, created_at, updated_at, version, data FROM contacts""",
+    "DROP TABLE contacts",
+    "ALTER TABLE contacts_v14 RENAME TO contacts",
+    "CREATE INDEX contacts_company_idx ON contacts (company_id)",
+    f"""CREATE TABLE website_conversations (
+        conversation_key TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        external_conversation_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        {_VERSIONED_DATA},
+        UNIQUE (provider, external_conversation_id)
+    ) STRICT""",
+    f"""CREATE TABLE website_messages (
+        message_key TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        external_message_id TEXT NOT NULL,
+        conversation_key TEXT NOT NULL REFERENCES website_conversations (conversation_key),
+        status TEXT NOT NULL CHECK (status IN ('ACCEPTED', 'CLAIMED', 'RETRY_WAIT', 'PROCESSED', 'FAILED_FINAL')),
+        due_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        {_VERSIONED_DATA},
+        UNIQUE (provider, external_message_id)
+    ) STRICT""",
+    "CREATE INDEX website_messages_due_idx ON website_messages (status, due_at)",
+    "CREATE INDEX website_messages_conversation_idx ON website_messages (conversation_key)",
+)

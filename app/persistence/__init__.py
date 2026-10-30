@@ -18,6 +18,9 @@ from app.persistence.records import (
     EnrichmentJobStatus,
     EnrichmentKind,
     UNRESOLVED_ATTEMPT_STATES,
+    WebsiteConversation,
+    WebsiteMessage,
+    WebsiteMessageStatus,
     DispatchAttempt,
     DispatchAttemptState,
     EmbeddingKey,
@@ -41,6 +44,9 @@ from app.persistence.records import (
 from app.persistence.unit_of_work import UnitOfWork
 
 __all__ = [
+    "WebsiteConversation",
+    "WebsiteMessage",
+    "WebsiteMessageStatus",
     "MEMORY",
     "UNRESOLVED_ATTEMPT_STATES",
     "AlreadyExistsError",

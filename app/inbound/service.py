@@ -29,9 +29,9 @@ from pydantic import JsonValue
 from app.core.decisions import is_allowed_lead_transition
 from app.core.enums import (
     CampaignStatus,
+    Channel,
     CloseReason,
     DNCReason,
-    DNCScope,
     DraftPurpose,
     EmailDirection,
     EscalationReason,
@@ -72,7 +72,7 @@ from app.inbound.lead_resolution import resolve_contact, resolve_lead
 from app.inbound.models import InboundConfig, InboundEnvelope, InboundResult, PrefilterOutcome, stable_id
 from app.inbound.prefilter import prefilter
 from app.inbound.records import Events, audit_event, llm_call_summary, provenance_record, ref
-from app.inbound.thread_resolution import find_thread
+from app.inbound.thread_resolution import find_thread, website_thread_id
 from app.inbound.unsubscribe import is_unsubscribe_request
 from app.knowledge import KnowledgeResult, KnowledgeRetrievalError, KnowledgeRetriever, LexicalRetriever
 from app.knowledge.retrieval import select_for_query
@@ -98,7 +98,7 @@ from app.persistence import Clock, Database, DuplicateIdempotencyKeyError, UnitO
 from app.campaign import state as campaign_state
 from app.conversation import state as conversation_state
 from app.conversation.cancellation import cancel_undispatched
-from app.policy.suppression import evaluate_suppression
+from app.policy.suppression import entries_for, evaluate_suppression, suppression_target
 
 SYSTEM_ACTOR_ID = "system:inbound"
 URGENT_REASONS = frozenset({EscalationReason.LEGAL_OR_COMPLAINT, EscalationReason.INJECTION_SUSPECTED})
@@ -261,8 +261,11 @@ class InboundService:
 
         thread_created = thread is None
         if thread is None:
+            website = envelope.channel is Channel.WEBSITE
             thread = EmailThread(
-                thread_id=stable_id("th", message_id),
+                thread_id=website_thread_id(envelope) if website and not match.unverified else stable_id("th", message_id),
+                channel=envelope.channel,
+                external_ref=envelope.provider_thread_ref if website else None,
                 mailbox=envelope.mailbox,
                 participant_addresses=tuple(dict.fromkeys((envelope.from_address, envelope.mailbox))),
                 subject_normalized=normalize_subject(envelope.subject),
@@ -308,6 +311,8 @@ class InboundService:
                 sent_at=envelope.sent_at,
                 is_bounce=outcome is PrefilterOutcome.BOUNCE,
                 is_auto_generated=outcome in (PrefilterOutcome.BOUNCE, PrefilterOutcome.AUTO_SUBMITTED),
+                channel=envelope.channel,
+                external_ref=envelope.provider_message_id if envelope.channel is Channel.WEBSITE else None,
             )
         )
         if outcome is PrefilterOutcome.NONE and contact_id is not None:
@@ -335,6 +340,7 @@ class InboundService:
         thread_ref = ref(RefKind.EMAIL_THREAD, thread.thread_id)
         observed: JsonObject = observation.facts() | {
             "provider": envelope.provider,
+            "channel": envelope.channel.value,
             "synthesized_rfc_message_id": envelope.internet_message_id is None,
             "has_attachments": envelope.has_attachments,
             "provider_thread_ref": envelope.provider_thread_ref,
@@ -413,7 +419,7 @@ class InboundService:
             lead = uow.leads.get(observation.lead_id)
             thread_messages = uow.messages.list_by_thread(observation.thread_id)
             sender = envelope.from_address
-            dnc = uow.dnc.list_for_value(DNCScope.EMAIL, sender) + uow.dnc.list_for_value(DNCScope.DOMAIN, sender.split("@", 1)[1])
+            dnc = entries_for(uow.dnc, sender, None)
         if lead is None:
             raise InboundProcessingError(f"lead {observation.lead_id} disappeared")
         suppressed = evaluate_suppression(sender, None, dnc, self._clock.now()) is not None
@@ -625,13 +631,14 @@ class InboundService:
             # Suppression is contact-level and only ever added, never reversed here.
             if analysis.add_dnc and observation.contact_id is not None:
                 contact = uow.contacts.get(observation.contact_id)
-                if contact is not None and not uow.dnc.list_active(DNCScope.EMAIL, contact.email, now):
+                scope, value = suppression_target(contact.identity) if contact is not None else (None, None)
+                if scope is not None and value is not None and not uow.dnc.list_active(scope, value, now):
                     entry = DoNotContactEntry(
-                        entry_id=stable_id("dnc", message_id), scope=DNCScope.EMAIL, value=contact.email,
+                        entry_id=stable_id("dnc", message_id), scope=scope, value=value,
                         reason=DNCReason.UNSUBSCRIBE_REQUEST, source_ref=msg_ref, created_by=SYSTEM_ACTOR_ID, created_at=now,
                     )
                     uow.dnc.add(entry)
-                    append(Events.DNC_ADDED, (ref(RefKind.DNC_ENTRY, entry.entry_id), *lead_refs), {"entry_id": entry.entry_id, "scope": DNCScope.EMAIL.value, "reason": entry.reason.value})
+                    append(Events.DNC_ADDED, (ref(RefKind.DNC_ENTRY, entry.entry_id), *lead_refs), {"entry_id": entry.entry_id, "scope": scope.value, "reason": entry.reason.value})
 
             # Earlier drafts, reviewed or not, must not stay eligible for a suppressed contact or a closed lead.
             stale_leads: list[str] = []
@@ -743,10 +750,8 @@ class InboundService:
             problems.append("lead no longer belongs to this conversation")
         contact = uow.contacts.get(observation.contact_id or lead.contact_id)
         if contact is not None:
-            entries = uow.dnc.list_for_value(DNCScope.EMAIL, contact.email) + uow.dnc.list_for_value(
-                DNCScope.DOMAIN, contact.email.split("@", 1)[1]
-            )
-            if evaluate_suppression(contact.email, None, entries, now) is not None:
+            entries = entries_for(uow.dnc, contact.identity, None)
+            if evaluate_suppression(contact.identity, None, entries, now) is not None:
                 problems.append("contact is suppressed")
         if lead.campaign_id is not None:
             campaign = uow.campaigns.get(lead.campaign_id)

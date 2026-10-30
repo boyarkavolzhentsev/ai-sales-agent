@@ -1,5 +1,11 @@
 """Controlled dispatch of operator-approved inbound replies (V1: REPLY messages only).
 
+Channels: the transport follows the thread's channel. Email goes to ``transport``; a website
+reply goes to ``website_transport`` under exactly the same claim, gates, policy and quota.
+The website has no read-only lookup, so its unresolved attempts are never sent to an email
+reconciler: they stay unresolved for an operator. A retryable NOT_ACCEPTED website attempt
+keeps the same logical reply id, and the runtime retries it within ``max_attempts``.
+
 Transitions of the outbound message (Stage 0 lifecycle):
   OPERATOR_APPROVED --claim--> APPROVED --(same transaction)--> SENDING
   FAILED (retryable, attempts left) --claim--> APPROVED --> SENDING
@@ -46,7 +52,7 @@ from datetime import datetime
 
 from pydantic import JsonValue
 
-from app.core.enums import ActorType, EmailDirection, OutboundDecision, OutboundKind, OutboundStatus, RefKind
+from app.core.enums import ActorType, Channel, EmailDirection, OutboundDecision, OutboundKind, OutboundStatus, RefKind
 from app.core.models import Actor, AuditEvent, EmailMessage, EmailThread, EntityRef, OutboundMessage, SendPermit
 from app.core.models.types import JsonObject
 from app.campaign import state as campaign_state
@@ -122,13 +128,16 @@ class DispatchService:
         db: Database,
         clock: Clock,
         config: DispatchConfig,
-        transport: EmailTransport,
+        transport: EmailTransport | None,
         reconciler: DispatchReconciler | None = None,
+        *,
+        website_transport: EmailTransport | None = None,
     ) -> None:
         self._db = db
         self._clock = clock
         self._config = config
-        self._transport = transport
+        self._transports = {channel: adapter for channel, adapter in
+                            ((Channel.EMAIL, transport), (Channel.WEBSITE, website_transport)) if adapter is not None}
         self._reconciler = reconciler
 
     # ---- Dispatch ---------------------------------------------------------------------------
@@ -141,7 +150,7 @@ class DispatchService:
         if isinstance(claim, DispatchResult):
             return claim
         try:
-            result = self._transport.submit(claim.request)
+            result = self._transports[claim.attempt.channel].submit(claim.request)
         except NotSubmittedError as exc:
             result = TransportResult(outcome=TransportOutcome.NOT_ACCEPTED, reason_code=exc.reason_code, retryable=True)
         except Exception as exc:  # noqa: BLE001 - any other failure: acceptance is unknown
@@ -161,7 +170,7 @@ class DispatchService:
             if unresolved is None:
                 latest = attempts[-1] if attempts else None
                 return self._result(outbound, latest, request.correlation_id, now, replayed=True)
-        if self._reconciler is None:
+        if self._reconciler is None or unresolved.channel is not Channel.EMAIL:
             unavailable = TransportResult(outcome=TransportOutcome.UNKNOWN, reason_code=DispatchCode.RECONCILIATION_UNAVAILABLE)
             return self._record(unresolved, unavailable, request.correlation_id, reconciled=True, transport_called=False)
         try:
@@ -169,6 +178,20 @@ class DispatchService:
         except Exception as exc:  # noqa: BLE001 - an inconclusive lookup keeps the attempt unresolved
             found = TransportResult(outcome=TransportOutcome.UNKNOWN, reason_code=f"RECONCILIATION_ERROR:{type(exc).__name__}")
         return self._record(unresolved, found, request.correlation_id, reconciled=True, transport_called=False)
+
+    def retryable_website_replies(self, limit: int) -> tuple[str, ...]:
+        """FAILED website replies whose last attempt was refused retryably, with attempts
+        left: the bounded, durable retry of a callback that definitely did not go through."""
+        found: list[str] = []
+        with self._db.transaction() as uow:
+            for outbound in uow.outbound.list_by_status(OutboundStatus.FAILED):
+                thread = uow.threads.get(outbound.thread_id or "")
+                attempts = uow.dispatch_attempts.list_for_outbound(outbound.outbound_id)
+                if (thread is not None and thread.channel is Channel.WEBSITE and attempts and attempts[-1].retryable
+                        and attempts[-1].state is DispatchAttemptState.NOT_ACCEPTED
+                        and len(attempts) < self._config.max_attempts):
+                    found.append(outbound.outbound_id)
+        return tuple(found[:limit])
 
     def list_unresolved(self) -> tuple[AttemptView, ...]:
         """Attempts awaiting reconciliation or operator review (never resent automatically)."""
@@ -228,7 +251,10 @@ class DispatchService:
     def _check_gates(
         self, uow: UnitOfWork, outbound: OutboundMessage, *, first_attempt: bool, now: datetime
     ) -> tuple[Binding | None, list[str]]:
-        return claim_gate_codes(uow, outbound, self._config, first_attempt=first_attempt, now=now)
+        binding, codes = claim_gate_codes(uow, outbound, self._config, first_attempt=first_attempt, now=now)
+        if binding is not None and binding.thread.channel not in self._transports:
+            codes.append(DispatchCode.CHANNEL_UNAVAILABLE)
+        return binding, codes
 
     def _write_claim(
         self, uow: UnitOfWork, outbound: OutboundMessage, attempts: list[DispatchAttempt], binding: Binding,
@@ -253,12 +279,13 @@ class DispatchService:
             approved.model_dump() | {"status": OutboundStatus.SENDING, "sending_at": now, "version": approved.version + 1}
         )
         uow.outbound.update(sending, approved.version)
-        domain = binding.sender_mailbox.split("@", 1)[1]
+        channel = binding.thread.channel
         attempt = DispatchAttempt(
             attempt_id=attempt_id, outbound_id=outbound.outbound_id, attempt_no=attempt_no, permit=consumed_permit,
             reservation_id=reservation.reservation_id, recipient=binding.recipient, sender_mailbox=binding.sender_mailbox,
-            content_hash=outbound.content_hash, rfc_message_id=f"<{attempt_id}@{domain}>", correlation_id=correlation_id,
-            claimed_at=now,
+            content_hash=outbound.content_hash, rfc_message_id=_attempt_message_id(attempt_id, binding),
+            correlation_id=correlation_id, claimed_at=now, channel=channel,
+            conversation_ref=binding.thread.external_ref if channel is Channel.WEBSITE else None,
         )
         uow.dispatch_attempts.add(attempt)
         self._audit(uow, "DISPATCH_CLAIMED", attempt, correlation_id, now, {
@@ -274,10 +301,14 @@ class DispatchService:
         })
         campaign_state.record_dispatch_claimed(uow, sending, correlation_id=correlation_id, now=now)
         references = self._thread_refs(uow, sending, binding)
+        website = channel is Channel.WEBSITE
         request = TransportRequest(
             request_id=attempt.attempt_id, rfc_message_id=attempt.rfc_message_id, sender_mailbox=attempt.sender_mailbox,
             sender_name=self._config.sender.sender_name, recipient=attempt.recipient, subject=sending.subject,
             body=sending.body_final, in_reply_to=references[-1] if references else None, references=references,
+            channel=channel, conversation_ref=binding.thread.external_ref if website else None,
+            trigger_ref=binding.trigger.external_ref if website and binding.trigger else None,
+            reply_ref=stable_id("wr", outbound.outbound_id) if website else None,
         )
         return _Claim(attempt=attempt, request=request)
 
@@ -458,6 +489,8 @@ class DispatchService:
                 from_address=attempt.sender_mailbox, to_addresses=(attempt.recipient,), subject=outbound.subject,
                 body_text=outbound.body_final, raw_ref=f"dispatch:{attempt.attempt_id}", raw_hash=attempt.content_hash,
                 in_reply_to=trigger_refs[-1] if trigger_refs else None, references=trigger_refs, sent_at=now,
+                channel=thread.channel,
+                external_ref=attempt.provider_message_id if thread.channel is not Channel.EMAIL else None,
             )
             uow.messages.add(message)
             uow.threads.update(
@@ -512,10 +545,18 @@ class DispatchService:
         after: dict[str, JsonValue] = {
             "attempt_id": attempt.attempt_id, "attempt_no": attempt.attempt_no, "state": attempt.state.value,
             "outbound_id": attempt.outbound_id, "content_hash": attempt.content_hash,
-            "rfc_message_id": attempt.rfc_message_id, **details,
+            "rfc_message_id": attempt.rfc_message_id, "channel": attempt.channel.value,
+            "conversation_ref": attempt.conversation_ref, **details,
         }
         subjects = (ref(RefKind.OUTBOUND_MESSAGE, attempt.outbound_id), ref(RefKind.SEND_PERMIT, attempt.permit.permit_id))
         uow.audit.append(_event(event_id, event_type, subjects, after, correlation_id, now))
+
+
+def _attempt_message_id(attempt_id: str, binding: Binding) -> str:
+    """Stable per attempt. Only an email's id is an RFC Message-ID (it goes on the wire)."""
+    if binding.thread.channel is not Channel.EMAIL:
+        return f"website:attempt:{attempt_id}"
+    return f"<{attempt_id}@{binding.sender_mailbox.split('@', 1)[1]}>"
 
 
 def _attempt_view(attempt: DispatchAttempt) -> AttemptView:
@@ -523,7 +564,7 @@ def _attempt_view(attempt: DispatchAttempt) -> AttemptView:
         attempt_id=attempt.attempt_id, outbound_id=attempt.outbound_id, attempt_no=attempt.attempt_no,
         state=attempt.state.value, reason_code=attempt.reason_code, claimed_at=attempt.claimed_at,
         provider_message_id=attempt.provider_message_id,
-        late_acceptance_provider_message_id=attempt.late_acceptance_provider_message_id,
+        late_acceptance_provider_message_id=attempt.late_acceptance_provider_message_id, channel=attempt.channel,
     )
 
 

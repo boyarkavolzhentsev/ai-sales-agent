@@ -22,6 +22,7 @@ from datetime import datetime
 from app.core.enums import (
     CampaignMemberStatus,
     CampaignStatus,
+    Channel,
     DNCScope,
     DraftPurpose,
     EmailDirection,
@@ -33,7 +34,6 @@ from app.core.enums import (
     RefKind,
 )
 from app.core.models import (
-    DoNotContactEntry,
     IntentClassification,
     KnowledgeAssessment,
     KnowledgeEvidence,
@@ -41,6 +41,7 @@ from app.core.models import (
     Lead,
     OutboundMessage,
 )
+from app.core.validation import has_unsafe_markup
 from app.campaign.guards import campaign_blockers_for
 from app.campaign.policy import CampaignBlock
 from app.inbound import stable_id
@@ -50,7 +51,7 @@ from app.llm import SenderIdentity
 from app.llm.claim_check import ClaimCheckResult, check_draft_claims, draft_hash
 from app.operator.models import BlockCode, EvidenceView, GeneratedClassification, OperatorConfig
 from app.persistence import UnitOfWork
-from app.policy.suppression import evaluate_suppression
+from app.policy.suppression import entries_for, evaluate_suppression
 
 REVIEWABLE_STATUSES = frozenset({OutboundStatus.DRAFTED, OutboundStatus.PENDING_REVIEW})
 # Replies (Stage 6), and campaign touches (Stage 10).
@@ -204,7 +205,7 @@ def evidence_views(uow: UnitOfWork, context: DraftContext, now: datetime) -> tup
 
 
 def suppression_scopes(uow: UnitOfWork, email: str, company_domain: str | None, now: datetime) -> tuple[DNCScope, ...]:
-    entries = _dnc_entries(uow, email, company_domain)
+    entries = entries_for(uow.dnc, email, company_domain)
     match = evaluate_suppression(email, company_domain, entries, now)
     if match is None:
         return ()
@@ -235,13 +236,16 @@ def reply_gate_blockers(
     blockers: list[BlockCode] = []
     if draft_hash(outbound.subject, outbound.body_final) != outbound.content_hash:
         blockers.append(BlockCode.DRAFT_INTEGRITY_FAILED)
+    channel_thread = uow.threads.get(outbound.thread_id) if outbound.thread_id else None
+    if channel_thread is not None and channel_thread.channel is Channel.WEBSITE and has_unsafe_markup(outbound.body_final):
+        blockers.append(BlockCode.UNSAFE_CHANNEL_CONTENT)
 
     lead = uow.leads.get(outbound.lead_id)
     blockers.extend(_lead_blockers(uow, outbound, lead))
     if lead is not None:
         contact = uow.contacts.get(lead.contact_id)
         company = uow.companies.get(lead.company_id) if lead.company_id else None
-        if contact is not None and suppression_scopes(uow, contact.email, company.domain if company else None, now):
+        if contact is not None and suppression_scopes(uow, contact.identity, company.domain if company else None, now):
             blockers.append(BlockCode.CONTACT_SUPPRESSED)
         for campaign_id in dict.fromkeys(c for c in (lead.campaign_id, outbound.campaign_id) if c is not None):
             campaign = uow.campaigns.get(campaign_id)
@@ -345,11 +349,3 @@ def _chunk_text(uow: UnitOfWork, location: EvidenceLocation) -> str | None:
         if chunk.chunk_id == location.chunk_id:
             return chunk.text
     return None
-
-
-def _dnc_entries(uow: UnitOfWork, email: str, company_domain: str | None) -> list[DoNotContactEntry]:
-    domains = {email.split("@", 1)[1], *([company_domain] if company_domain else [])}
-    entries = list(uow.dnc.list_for_value(DNCScope.EMAIL, email))
-    for domain in sorted(domains):
-        entries.extend(uow.dnc.list_for_value(DNCScope.DOMAIN, domain))
-    return entries

@@ -32,6 +32,7 @@ from app.core.enums import (
     ActorType,
     CampaignMemberStatus,
     CampaignStatus,
+    Channel,
     ConversationStatus,
     is_review_mode_supported_v1,
     EscalationResolution,
@@ -166,6 +167,7 @@ from app.commercial.views import metrics as commercial_metrics
 from app.commercial.views import opportunity_view
 from app.commercial.views import queue as commercial_queue
 from app.core.enums import TermSource
+from app.core.validation import WEBSITE_ENDPOINT_PREFIX
 from app.core.models import ValueSource
 from app.pipeline import lifecycle as pipeline_lifecycle
 from app.pipeline import qualification as pipeline_qualification
@@ -247,7 +249,7 @@ class OperatorService:
                 created_at=outbound.created_at,
                 approved_at=outbound.approved_at,
                 lead=self._lead_view(uow, outbound.lead_id, now),
-                customer=self._text(trigger) if trigger else None,
+                customer=self._text(uow, trigger) if trigger else None,
                 generated_classification=generated_classification(context.classification if context else None),
                 generated_draft=GeneratedDraftText(subject=outbound.subject, body=outbound.body_final),
                 knowledge_assessment=context.assessment if context else None,
@@ -299,7 +301,7 @@ class OperatorService:
                 system_summary=escalation.summary,
                 detail=_optional_str(context.get("detail")),
                 lead=self._lead_view(uow, escalation.lead_id, now),
-                customer=self._text(trigger) if trigger else None,
+                customer=self._text(uow, trigger) if trigger else None,
                 generated_classification=generated_classification(
                     IntentClassification.model_validate(classification) if isinstance(classification, dict) else None
                 ),
@@ -316,12 +318,12 @@ class OperatorService:
             if thread is None:
                 raise OperatorNotFoundError(f"thread {thread_id} not found")
             recent = [uow.messages.get(message_id) for message_id in thread.message_ids[-bound:]]
-        return ThreadView(
-            thread_id=thread.thread_id,
-            lead_id=thread.lead_id,
-            total_messages=len(thread.message_ids),
-            messages=tuple(self._text(m) for m in recent if m is not None),
-        )
+            return ThreadView(
+                thread_id=thread.thread_id,
+                lead_id=thread.lead_id,
+                total_messages=len(thread.message_ids),
+                messages=tuple(self._text(uow, m) for m in recent if m is not None),
+            )
 
     def get_conversation(self, credential: object, conversation_id: str) -> ConversationView:
         """Conversation status next to the lead's (separate) pipeline stage, with its follow-ups."""
@@ -1125,14 +1127,14 @@ class OperatorService:
             return None
         contact = uow.contacts.get(lead.contact_id)
         company = uow.companies.get(lead.company_id) if lead.company_id else None
-        scopes = suppression_scopes(uow, contact.email, company.domain if company else None, now) if contact else ()
+        scopes = suppression_scopes(uow, contact.identity, company.domain if company else None, now) if contact else ()
         return LeadView(
             lead_id=lead.lead_id, contact_id=lead.contact_id, contact_email=contact.email if contact else None,
             stage=lead.stage, status=lead.status, close_reason=lead.close_reason, campaign_id=lead.campaign_id,
             version=lead.version, suppressed_scopes=scopes,
         )
 
-    def _text(self, message: EmailMessage) -> EmailText:
+    def _text(self, uow: UnitOfWork, message: EmailMessage) -> EmailText:
         limit = self._config.max_body_chars
         return EmailText(
             message_id=message.message_id,
@@ -1142,7 +1144,20 @@ class OperatorService:
             body_text=message.body_text[:limit],
             body_truncated=len(message.body_text) > limit,
             at=message.received_at or message.sent_at,
+            channel=message.channel,
+            visitor_claim=_visitor_claim(uow, message),
         )
+
+
+def _visitor_claim(uow: UnitOfWork, message: EmailMessage) -> str | None:
+    """What a website visitor typed about themselves, for the operator's eyes only."""
+    thread = uow.threads.get(message.thread_id) if message.channel is Channel.WEBSITE else None
+    conversation = None
+    if thread is not None and thread.external_ref is not None:
+        conversation = uow.website.get_conversation(thread.mailbox.removeprefix(WEBSITE_ENDPOINT_PREFIX), thread.external_ref)
+    if conversation is None:
+        return None
+    return " ".join(value for value in (conversation.claimed_name, conversation.claimed_email) if value) or None
 
 
 def _draft_summary(outbound: OutboundMessage) -> DraftSummary:

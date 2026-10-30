@@ -297,7 +297,7 @@ class SalesAgentRuntime:
         """Configuration health only (local checks, no provider contact). Codes and
         variable names go into the error, never a value."""
         status = evaluate(self._config.integrations, self._config.secrets, mailboxes=self._config.mailboxes,
-                          operator_ids=self._config.operator_ids)
+                          operator_ids=self._config.operator_ids, production=self._config.mode is RuntimeMode.PRODUCTION)
         self._integrations = status
         if not status.valid:
             problems = [problem for provider in status.providers for problem in provider.problems]
@@ -316,6 +316,19 @@ class SalesAgentRuntime:
                 return OperatorSyncResult(status=OperatorSyncStatus.SKIPPED, reason="OPERATOR_CHANNEL_NOT_CONFIGURED")
             return services.operator_channel.sync_once(limit=limit or self._config.worker.batch_limit)
 
+    def website_sync(self, *, limit: int | None = None) -> WorkResult:
+        """One bounded pass over messages the HTTP process accepted (Stage 21): each goes through
+        the same path as ``handle_inbound``. The HTTP process itself never does this work."""
+        with self._work() as services:
+            inbox = services.website_inbox
+            if inbox is None:
+                return WorkResult(status=PhaseStatus.SKIPPED, reason="WEBSITE_NOT_CONFIGURED")
+            if services.inbound is None:  # no LLM provider yet: messages wait durably
+                return WorkResult(status=PhaseStatus.SKIPPED, reason="INBOUND_PROCESSING_UNAVAILABLE")
+            return workers.website_inbound_pass(inbox, lambda envelope, correlation: _process_inbound(services, envelope, correlation),
+                                                worker_id=self._config.worker.worker_id,
+                                                limit=limit or self._config.worker.batch_limit)
+
     def ai_recovery_tick(self, *, limit: int | None = None) -> AIRecoveryResult:
         """One bounded pass over due AI enrichment jobs (Stage 12/13 extraction that failed
         transiently, or was interrupted). Runs from the stored Stage 6 result: no mailbox
@@ -328,7 +341,7 @@ class SalesAgentRuntime:
     def service_tick(self, *, dispatch_approved: bool = False, correlation_id: str | None = None) -> ServiceTickResult:
         """One bounded operating cycle for a single scheduler entry (Stage 20), composed only
         of the existing one-shot passes, in this order: ``email_sync`` (new customer mail
-        through Stage 6), ``ai_recovery_tick`` (due Stage 12/13 enrichment jobs),
+        through Stage 6), ``website_sync`` (website messages through Stage 6), ``ai_recovery_tick`` (due Stage 12/13 enrichment jobs),
         ``operator_sync`` (Telegram commands, e.g. approvals, then new review cards), then
         ``tick`` (Stage 8 reconciliation, campaign and follow-up drafts, and dispatch of
         operator-approved messages only when ``dispatch_approved``). Each phase keeps its own bounds, transactions, claims and idempotency;
@@ -338,6 +351,7 @@ class SalesAgentRuntime:
         errors: list[ItemError] = []
         phases: dict[str, object] = {}
         runs = (("email_sync", lambda: self.email_sync(correlation_id=correlation)),
+                ("website_sync", self.website_sync),
                 ("ai_recovery", self.ai_recovery_tick),
                 ("operator_sync", self.operator_sync),
                 ("tick", lambda: self.tick(dispatch_approved=dispatch_approved, correlation_id=correlation)))
@@ -407,6 +421,14 @@ class SalesAgentRuntime:
             counts = self._services.enrichment.counts()
             lines.append(f"AI enrichment: {counts.get('RETRY_WAIT', 0)} waiting to retry, "
                          f"{counts.get('FAILED_FINAL', 0)} failed (need an operator)")
+        if self._services is not None and self._services.website_inbox is not None:
+            counts = self._services.website_inbox.counts()
+            waiting = sum(counts.get(s, 0) for s in ("ACCEPTED", "CLAIMED", "RETRY_WAIT"))
+            unknown = 0
+            if self._services.dispatch is not None:
+                unknown = sum(1 for a in self._services.dispatch.list_unresolved() if a.channel.value == "WEBSITE")
+            lines.append(f"Website: {waiting} messages waiting, {counts.get('FAILED_FINAL', 0)} failed (need an operator), "
+                         f"{unknown} deliveries unknown (check the website)")
         return "\n".join(lines)
 
     def _build_provider_adapters(self) -> None:
@@ -438,6 +460,7 @@ class SalesAgentRuntime:
     def _capability_report(self) -> CapabilityReport:
         return CapabilityReport(dispatch=self._capabilities.dispatch, reconciliation=self._capabilities.reconciliation,
                                 inbound=self._capabilities.inbound, email_sync=self._capabilities.email_sync,
+                                website=self._capabilities.website,
                                 operator_channel=self._capabilities.operator_channel,
                                 qualification_extraction=self._capabilities.qualification_extraction,
                                 commercial_extraction=self._capabilities.commercial_extraction,

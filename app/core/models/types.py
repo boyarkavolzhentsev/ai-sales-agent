@@ -7,7 +7,14 @@ from typing import Annotated
 
 from pydantic import AfterValidator, Field, JsonValue, StringConstraints
 
-from app.core.validation import normalize_domain, normalize_email, require_non_blank, unique_items
+from app.core.validation import (
+    normalize_domain,
+    normalize_email,
+    normalize_participant,
+    normalize_website_visitor,
+    require_non_blank,
+    unique_items,
+)
 
 # UUID- and ULID-compatible opaque identifier (letters, digits, '-', '_').
 EntityId = Annotated[
@@ -18,6 +25,12 @@ EntityId = Annotated[
 NonEmptyStr = Annotated[str, AfterValidator(require_non_blank)]
 
 EmailAddress = Annotated[str, AfterValidator(normalize_email)]
+
+# One side of a conversation: an email address or, on the website channel, a visitor identity
+# or our own website endpoint. Those two contain no "@": they are identities, never addresses.
+ParticipantAddress = Annotated[str, AfterValidator(normalize_participant)]
+
+WebsiteVisitorIdentity = Annotated[str, AfterValidator(normalize_website_visitor)]
 
 DomainName = Annotated[str, AfterValidator(normalize_domain)]
 
@@ -35,6 +48,7 @@ Version = Annotated[int, Field(ge=1)]
 UniqueEntityIds = Annotated[tuple[EntityId, ...], AfterValidator(unique_items)]
 UniqueNonEmptyStrs = Annotated[tuple[NonEmptyStr, ...], AfterValidator(unique_items)]
 UniqueEmailAddresses = Annotated[tuple[EmailAddress, ...], AfterValidator(unique_items)]
+UniqueParticipantAddresses = Annotated[tuple[ParticipantAddress, ...], AfterValidator(unique_items)]
 UniqueSha256 = Annotated[tuple[Sha256Hex, ...], AfterValidator(unique_items)]
 
 # Free-form JSON object for display payloads and audit snapshots, whose shape varies by

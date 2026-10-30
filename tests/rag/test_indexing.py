@@ -14,6 +14,7 @@ from app.embeddings import EmbeddingErrorCode
 from app.knowledge import IndexStatus
 from app.knowledge.semantic import MAX_EMBEDDING_INPUT_CHARS, all_versions, indexable_sources
 from app.persistence import Database, EmbeddingKey, FrozenClock
+from tests.compat import allow_current_contact_writes
 from app.persistence.migrations import MIGRATIONS, apply_migrations, current_version, latest_version
 from tests.inbound.builders import NOW
 from tests.knowledge.sources import markdown, meta, write
@@ -279,14 +280,14 @@ def test_a_crashed_claim_blocks_until_its_lease_expires(db: Database) -> None:
 # ---- Migration ----------------------------------------------------------------------------------------------
 
 
-def test_a_fresh_database_reaches_v13_with_minimal_tables(tmp_path: Path) -> None:
+def test_a_fresh_database_has_the_minimal_embedding_tables(tmp_path: Path) -> None:
     path = tmp_path / "fresh.sqlite3"
     with Database(path) as db:
-        assert db.initialize_schema(FrozenClock(NOW)) == latest_version() == 13
-        assert db.initialize_schema(FrozenClock(NOW)) == 13  # repeatable
+        assert db.initialize_schema(FrozenClock(NOW)) == latest_version() == 14
+        assert db.initialize_schema(FrozenClock(NOW)) == 14  # repeatable
     raw = sqlite3.connect(path)
     try:
-        assert MIGRATIONS[-1].name == "knowledge_embeddings"
+        assert MIGRATIONS[12].name == "knowledge_embeddings"
         columns = [r[1] for r in raw.execute("PRAGMA table_info(knowledge_embeddings)")]
         claims = [r[1] for r in raw.execute("PRAGMA table_info(knowledge_embedding_claims)")]
     finally:
@@ -304,6 +305,7 @@ def test_a_v12_database_upgrades_intact_and_repeatably(tmp_path: Path, kb: Path)
     raw.execute("PRAGMA foreign_keys = ON")
     try:
         assert apply_migrations(raw, FrozenClock(NOW), MIGRATIONS[:12]) == 12
+        allow_current_contact_writes(raw)
         raw.execute("INSERT INTO ai_enrichment_jobs (job_id, kind, message_id, lead_id, status, due_at, updated_at, version, "
                     "data) SELECT 'j', 'QUALIFICATION_EXTRACTION', 'm', 'l', 'PENDING', 'x', 'x', 1, '{\"version\": 1}' "
                     "WHERE 0")  # the v12 table exists (no row: its FK needs a message)
@@ -314,11 +316,11 @@ def test_a_v12_database_upgrades_intact_and_repeatably(tmp_path: Path, kb: Path)
         lead_id = opportunity_lead(db)
         before = (lead(db, lead_id), active_opportunity(db, lead_id), sorted(all_chunk_texts(db).items()), jobs(db))
     with Database(path) as db:
-        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=1))) == 13
-        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=2))) == 13
+        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=1))) == 14
+        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=2))) == 14
         assert (lead(db, lead_id), active_opportunity(db, lead_id), sorted(all_chunk_texts(db).items()), jobs(db)) == before
         assert chunk_ids(db) == []  # nothing backfilled: indexing is an explicit command
-    assert current_version(sqlite3.connect(path)) == 13
+    assert current_version(sqlite3.connect(path)) == 14
 
 
 def test_no_key_or_text_is_stored_with_the_vectors(tmp_path: Path, db: Database) -> None:

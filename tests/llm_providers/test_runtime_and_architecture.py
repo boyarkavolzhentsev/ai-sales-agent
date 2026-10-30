@@ -55,7 +55,7 @@ def test_every_provider_yields_the_same_capabilities_without_any_request(tmp_pat
     assert report.capabilities.model_dump() == {
         "dispatch": True, "reconciliation": True, "inbound": True, "email_sync": True, "operator_channel": True,
         "qualification_extraction": True, "commercial_extraction": True, "sales_advice": True,
-        "semantic_retrieval": False}  # no embeddings provider selected: lexical retrieval
+        "semantic_retrieval": False, "website": False}  # no embeddings provider selected: lexical retrieval
     assert brain.session.posts == []  # no billable request at startup
     llm = next(p for p in report.integrations.providers if p.category.value == "LLM")
     assert (llm.provider, llm.state.value) == (provider.upper(), "CONFIGURED")
@@ -193,7 +193,7 @@ def test_requirements_are_unchanged_by_stage18() -> None:
     lines = [line.strip() for line in (APP.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert [line for line in lines if line and not line.startswith("#")] == [
         "pydantic>=2,<3", "tzdata>=2024.1", "PyYAML>=6,<7", "google-auth[requests]>=2.40,<3", "google-auth-oauthlib>=1.2,<2",
-        "requests>=2.31,<3"]
+        "requests>=2.31,<3", "fastapi>=0.115,<1", "uvicorn>=0.30,<1"]  # Stage 17: requests; Stage 21: the website API
 
 
 def test_enrichment_is_provider_neutral_and_used_only_by_composition() -> None:

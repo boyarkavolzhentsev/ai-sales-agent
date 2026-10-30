@@ -28,6 +28,7 @@ from app.core.enums import (
     LeadIntent,
     LeadStage,
     LeadStatus,
+    Channel,
     CloseReason,
     ConflictResolution,
     DisqualificationReason,
@@ -41,7 +42,7 @@ from app.core.models import CommercialValue, EntityRef, KnowledgeAssessment, Mon
 from app.core.models.base import CoreModel
 from app.core.models.commercial import ItemRef, Percent, Quantity, TermKey, UnitName
 from app.core.models.pipeline import CurrencyCode, FactValue, FieldKey, ShortText
-from app.core.models.types import EmailAddress, EntityId, NonEmptyStr, Sha256Hex, Version
+from app.core.models.types import EmailAddress, EntityId, NonEmptyStr, ParticipantAddress, Sha256Hex, Version
 from app.core.validation import unique_items
 from app.llm import SenderIdentity
 from app.llm.claim_check import ClaimCheckResult
@@ -136,6 +137,8 @@ class BlockCode(StrEnum):
     DRAFT_IDENTITY_MISMATCH = "DRAFT_IDENTITY_MISMATCH"
     DRAFT_CONTENT_CHANGED = "DRAFT_CONTENT_CHANGED"
     DRAFT_INTEGRITY_FAILED = "DRAFT_INTEGRITY_FAILED"
+    # The text cannot be delivered on this channel (website: markup or an executable link).
+    UNSAFE_CHANNEL_CONTENT = "UNSAFE_CHANNEL_CONTENT"
     DRAFT_NOT_REVIEWABLE = "DRAFT_NOT_REVIEWABLE"
     DRAFT_CONTEXT_MISSING = "DRAFT_CONTEXT_MISSING"
     LEAD_VERSION_CHANGED = "LEAD_VERSION_CHANGED"
@@ -600,11 +603,14 @@ class EmailText(CoreModel):
 
     message_id: EntityId
     direction: EmailDirection
-    from_address: EmailAddress
+    from_address: ParticipantAddress
     subject: str
     body_text: str
     body_truncated: bool
     at: AwareDatetime | None
+    channel: Channel = Channel.EMAIL
+    # Website only: what the visitor typed (name, email). Never verified, never an identity.
+    visitor_claim: str | None = None
 
 
 class GeneratedClassification(CoreModel):

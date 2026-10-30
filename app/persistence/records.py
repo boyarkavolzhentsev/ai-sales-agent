@@ -6,10 +6,10 @@ from typing import Annotated, Self
 
 from pydantic import AwareDatetime, NonNegativeInt, PositiveInt, StringConstraints, model_validator
 
-from app.core.enums import OutboundKind, OutboundStatus
+from app.core.enums import Channel, OutboundKind, OutboundStatus
 from app.core.models.base import CoreModel
 from app.core.models.permit import SendPermit
-from app.core.models.types import EmailAddress, EntityId, NonEmptyStr, Sha256Hex, Version
+from app.core.models.types import EmailAddress, EntityId, LocaleTag, NonEmptyStr, ParticipantAddress, Sha256Hex, Version
 from app.core.validation import ensure_not_before
 
 
@@ -33,7 +33,7 @@ class LedgerEntry(CoreModel):
     status: OutboundStatus
     contact_id: EntityId
     campaign_id: EntityId | None = None
-    mailbox: EmailAddress
+    mailbox: ParticipantAddress
     sending_at: AwareDatetime
 
 
@@ -54,7 +54,7 @@ class QuotaReservation(CoreModel):
     kind: OutboundKind
     policy_date: date
     timezone: NonEmptyStr
-    mailbox: EmailAddress
+    mailbox: ParticipantAddress
     campaign_id: EntityId | None = None
     contact_id: EntityId
     state: QuotaReservationState = QuotaReservationState.ACTIVE
@@ -104,8 +104,8 @@ class DispatchAttempt(CoreModel):
     attempt_no: PositiveInt
     permit: SendPermit
     reservation_id: EntityId
-    recipient: EmailAddress
-    sender_mailbox: EmailAddress
+    recipient: ParticipantAddress
+    sender_mailbox: ParticipantAddress
     content_hash: Sha256Hex
     rfc_message_id: NonEmptyStr
     correlation_id: EntityId
@@ -121,6 +121,8 @@ class DispatchAttempt(CoreModel):
     # of the message. It proves this request was accepted, not how many emails arrived.
     late_acceptance_provider_message_id: NonEmptyStr | None = None
     late_acceptance_at: AwareDatetime | None = None
+    channel: Channel = Channel.EMAIL
+    conversation_ref: NonEmptyStr | None = None  # website: the website's conversation id
     version: Version = 1
 
     @model_validator(mode="after")
@@ -376,3 +378,67 @@ class KnowledgeEmbeddingRecord(CoreModel):
 
     def __repr__(self) -> str:  # never dump the vector
         return f"KnowledgeEmbeddingRecord(key={self.key!r}, dimensions={self.dimensions})"
+
+
+class WebsiteMessageStatus(StrEnum):
+    ACCEPTED = "ACCEPTED"  # durably accepted, not yet processed
+    CLAIMED = "CLAIMED"  # a worker holds the lease and is running Stage 6
+    RETRY_WAIT = "RETRY_WAIT"  # processing failed: claimable again at due_at
+    PROCESSED = "PROCESSED"  # Stage 6 finished: never run again
+    FAILED_FINAL = "FAILED_FINAL"  # attempts exhausted: visible to operations, never run again
+
+
+class WebsiteConversation(CoreModel):
+    """One website conversation: (provider, external id), bound for good to the visitor who
+    opened it and to the participant identity resolved then. ``claimed_*`` is what the visitor
+    typed: unverified, shown to the operator, never an identity and never model context."""
+
+    conversation_key: EntityId
+    provider: NonEmptyStr
+    external_conversation_id: NonEmptyStr
+    visitor_id: NonEmptyStr
+    identity: ParticipantAddress
+    claimed_name: NonEmptyStr | None = None
+    claimed_email: NonEmptyStr | None = None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    version: Version = 1
+
+
+class WebsiteMessage(CoreModel):
+    """One inbound website message, durable before the HTTP request is answered. ``body`` is
+    UNTRUSTED customer text. ``metadata`` is UNTRUSTED too: stored for the record, never fetched,
+    never treated as knowledge, and never passed to a model."""
+
+    message_key: EntityId
+    provider: NonEmptyStr
+    external_message_id: NonEmptyStr
+    conversation_key: EntityId
+    external_conversation_id: NonEmptyStr
+    identity: ParticipantAddress
+    body: NonEmptyStr
+    locale: LocaleTag | None = None
+    metadata: dict[str, str] = {}
+    payload_hash: Sha256Hex
+    correlation_id: EntityId
+    status: WebsiteMessageStatus = WebsiteMessageStatus.ACCEPTED
+    due_at: AwareDatetime  # when it may be claimed next (CLAIMED: the lease expiry)
+    attempts: NonNegativeInt = 0
+    claim_token: EntityId | None = None
+    claimed_by: NonEmptyStr | None = None
+    last_error_code: NonEmptyStr | None = None  # a stable code or exception type, never text
+    inbound_message_id: EntityId | None = None  # the Stage 6 message, once processed
+    received_at: AwareDatetime
+    updated_at: AwareDatetime
+    finished_at: AwareDatetime | None = None
+    version: Version = 1
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        claimed = self.status is WebsiteMessageStatus.CLAIMED
+        if claimed != (self.claim_token is not None and self.claimed_by is not None):
+            raise ValueError("claim_token and claimed_by are required for, and only allowed on, CLAIMED")
+        final = self.status in (WebsiteMessageStatus.PROCESSED, WebsiteMessageStatus.FAILED_FINAL)
+        if final != (self.finished_at is not None):
+            raise ValueError("finished_at is required for, and only allowed on, a final status")
+        return self

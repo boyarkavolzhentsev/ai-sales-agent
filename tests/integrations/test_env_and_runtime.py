@@ -94,7 +94,7 @@ def test_selected_providers_become_capabilities(tmp_path: Path) -> None:
     assert report.capabilities.commercial_extraction and report.capabilities.sales_advice
     states = {p.category: p.state for p in report.integrations.providers}
     assert states == {P.EMAIL: S.CONFIGURED, P.LLM: S.CONFIGURED, P.OPERATOR_CHANNEL: S.CONFIGURED,
-                      P.KNOWLEDGE: S.CONFIGURED, P.EMBEDDINGS: S.DISABLED}
+                      P.KNOWLEDGE: S.CONFIGURED, P.EMBEDDINGS: S.DISABLED, P.WEBSITE: S.DISABLED}
     assert app.health().integrations == report.integrations and app.health().ready
     assert app.campaign_tick().status.value == "OK"  # the offline runtime works exactly as before
     app.stop()

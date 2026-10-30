@@ -270,7 +270,7 @@ def test_no_vector_database_or_new_dependency() -> None:
     lines = [line.strip() for line in (APP.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert [line for line in lines if line and not line.startswith("#")] == [
         "pydantic>=2,<3", "tzdata>=2024.1", "PyYAML>=6,<7", "google-auth[requests]>=2.40,<3", "google-auth-oauthlib>=1.2,<2",
-        "requests>=2.31,<3"]
+        "requests>=2.31,<3", "fastapi>=0.115,<1", "uvicorn>=0.30,<1"]  # Stage 17: requests; Stage 21: the website API
     every = {n for p in APP.rglob("*.py") for n in imports(p)}
     assert not any(matches(n, ("numpy", "faiss", "pinecone", "weaviate", "qdrant_client", "pymilvus", "chromadb",
                                "elasticsearch", "openai", "google.genai", "sentence_transformers")) for n in every)

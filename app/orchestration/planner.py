@@ -179,10 +179,25 @@ def decide(s: LeadSnapshot, settings: PlannerSettings) -> Decision:
         return Decision(O.NONE, A.NO_ACTION, S.NONE, blockers=(B.LEAD_CLOSED,),
                         reasons=(f"LEAD_CLOSED:{lead.close_reason.value if lead.close_reason else 'UNKNOWN'}",))
     if s.unresolved_outbound_ids:
+        manual = set(s.unresolved_outbound_ids) <= s.manual_recovery_ids
+        # No lookup will ever resolve a website delivery, so it must not hold back what a person
+        # can act on: a newer customer message still reaches the operator.
+        if manual and (s.escalations or lead.status is LeadStatus.ON_HOLD or s.pending_review or s.approved):
+            return _after_recovery(s, settings)
+        if manual:  # not executable, so the operator gets a card instead of a retry that cannot work
+            return Decision(O.DISPATCH_RECOVERY, A.RECONCILE_DISPATCH, S.DISPATCH, blockers=(B.PROVIDER_CAPABILITY_MISSING,),
+                            sources=("capability:WEBSITE_RECONCILIATION",), reasons=("WEBSITE_DELIVERY_UNKNOWN",),
+                            refs=EntityRefs(outbound_ids=s.unresolved_outbound_ids))
         missing = () if settings.capabilities.reconciliation else (B.PROVIDER_CAPABILITY_MISSING,)
         return Decision(O.DISPATCH_RECOVERY, A.RECONCILE_DISPATCH, S.DISPATCH, blockers=missing,
                         sources=("capability:RECONCILIATION",) if missing else (), reasons=("UNRESOLVED_DISPATCH",),
                         refs=EntityRefs(outbound_ids=s.unresolved_outbound_ids))
+    return _after_recovery(s, settings)
+
+
+def _after_recovery(s: LeadSnapshot, settings: PlannerSettings) -> Decision:
+    p = s.pipeline
+    lead = p.lead
     if s.escalations:
         return Decision(O.OPERATOR, A.ESCALATION_REVIEW, S.ESCALATION, blockers=(B.ESCALATION_OPEN,),
                         sources=tuple(f"escalation:{r.value}" for e in s.escalations for r in e.reasons),

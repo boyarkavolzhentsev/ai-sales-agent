@@ -39,7 +39,7 @@ def test_the_documented_first_deployment_sequence(tmp_path: Path, monkeypatch: p
     before, calls = fingerprint(db_path(tmp_path)), fakes.network_calls()
     code, report = run(["deployment-check"], environ, fakes, monkeypatch)
     assert code == NOT_READY and report["blockers"] == ["KNOWLEDGE_EMPTY"]  # init does not ingest knowledge
-    assert (report["database_ready"], report["schema_version"], report["knowledge_index_ready"]) == (True, 13, False)
+    assert (report["database_ready"], report["schema_version"], report["knowledge_index_ready"]) == (True, 14, False)
     assert fingerprint(db_path(tmp_path)) == before and fakes.network_calls() == calls  # read-only, offline
 
     code, indexed = run(["knowledge-index"], environ, fakes, monkeypatch)

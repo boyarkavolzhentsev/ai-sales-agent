@@ -1,5 +1,8 @@
 """Deterministic contact and lead resolution for an inbound sender.
 
+A website visitor without a verified email is a contact of its own, found by its visitor
+identity: no email is invented, no company is resolved, and it is never merged with anyone.
+
 Contact: looked up by normalized email; otherwise created (source INBOUND). Its company is
 set only if a company with exactly the sender's email domain already exists; otherwise it
 stays unresolved (None). Department is GENERAL; the contact type is ROLE_ADDRESS for
@@ -15,6 +18,7 @@ from datetime import datetime
 
 from app.core.enums import ContactDepartment, ContactSource, ContactType, LeadOrigin, LeadStage, LeadStatus
 from app.core.models import EmailThread, Lead, ProspectContact
+from app.core.validation import is_website_visitor
 from app.inbound.models import stable_id
 from app.persistence import UnitOfWork
 
@@ -40,7 +44,22 @@ class LeadResolution:
     ambiguous: bool
 
 
+def resolve_visitor(uow: UnitOfWork, identity: str, *, message_id: str, now: datetime) -> ContactResolution:
+    existing = uow.contacts.get_by_website_identity(identity)
+    if existing is not None:
+        return ContactResolution(existing, created=False)
+    contact = ProspectContact(
+        contact_id=stable_id("ct", identity), website_identity=identity, department=ContactDepartment.GENERAL,
+        contact_type=ContactType.WEBSITE_VISITOR, source=ContactSource.INBOUND, source_ref=message_id,
+        collected_at=now, created_at=now, updated_at=now,
+    )
+    uow.contacts.add(contact)
+    return ContactResolution(contact, created=True)
+
+
 def resolve_contact(uow: UnitOfWork, email: str, *, message_id: str, now: datetime) -> ContactResolution:
+    if is_website_visitor(email):
+        return resolve_visitor(uow, email, message_id=message_id, now=now)
     existing = uow.contacts.get_by_email(email)
     if existing is not None:
         return ContactResolution(existing, created=False)

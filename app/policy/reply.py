@@ -7,21 +7,19 @@ kill switch, sending window and quota. Reads only; never reserves or writes.
 
 from datetime import datetime
 
-from app.core.enums import DNCScope, OutboundKind
+from app.core.enums import OutboundKind
 from app.core.models import Campaign, DoNotContactEntry, ProspectContact
 from app.persistence import UnitOfWork
 from app.policy.limits import LimitPolicy
 from app.policy.models import KillSwitchState, PolicyDecisionResult
 from app.policy.outbound import PolicyContext, evaluate_outbound_policy
 from app.policy.quota import COUNTED_STATUSES, QuotaSnapshot, build_quota_snapshot
+from app.policy.suppression import entries_for
 from app.policy.windows import SendingWindow, local_date, local_day_bounds_utc
 
 
-def suppression_entries(uow: UnitOfWork, email: str, company_domain: str | None) -> list[DoNotContactEntry]:
-    entries = list(uow.dnc.list_for_value(DNCScope.EMAIL, email))
-    for domain in sorted({email.split("@", 1)[1], *([company_domain] if company_domain else [])}):
-        entries.extend(uow.dnc.list_for_value(DNCScope.DOMAIN, domain))
-    return entries
+def suppression_entries(uow: UnitOfWork, identity: str, company_domain: str | None) -> list[DoNotContactEntry]:
+    return entries_for(uow.dnc, identity, company_domain)
 
 
 def evaluate_reply_policy(
@@ -71,7 +69,7 @@ def evaluate_send_policy(
             contact=contact,
             company_domain=company_domain,
             campaign=campaign,
-            suppression_entries=tuple(suppression_entries(uow, contact.email, company_domain)),
+            suppression_entries=tuple(suppression_entries(uow, contact.identity, company_domain)),
             kill_switch=kill_switch,
             window=window,
             limits=limits,

@@ -128,7 +128,7 @@ class CampaignExecutor:
             return PolicyDecisionResult.from_checks(())  # handled by the explicit checks below
         return evaluate_follow_up_policy(
             plan=plan, campaign=campaign, lead=lead, contact=contact, last_outbound_at=last.sent_at, now=now,
-            suppression_entries=tuple(suppression_entries(uow, contact.email, domain)), company_domain=domain,
+            suppression_entries=tuple(suppression_entries(uow, contact.identity, domain)), company_domain=domain,
             quota_snapshot=quota_snapshot(uow, contact=contact, mailbox=campaign.sending_mailbox, campaign=campaign,
                                           limits=self._config.limits, now=now),
             **common,
@@ -200,7 +200,7 @@ class CampaignExecutor:
             # touch joins it and belongs to this lead.
             uow.threads.add(EmailThread(
                 thread_id=thread_id, mailbox=campaign.sending_mailbox,
-                participant_addresses=tuple(dict.fromkeys((campaign.sending_mailbox, contact.email))),
+                participant_addresses=tuple(dict.fromkeys((campaign.sending_mailbox, contact.identity))),
                 subject_normalized=composition.subject.lower().removeprefix("re: ").strip(), lead_id=member.lead_id,
             ))
         first = job.touch_no == 1

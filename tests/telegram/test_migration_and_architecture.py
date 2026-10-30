@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from app.persistence import Database, FrozenClock
+from tests.compat import allow_current_contact_writes
 from app.persistence.migrations import MIGRATIONS, apply_migrations, current_version, latest_version
 from tests.inbound.builders import NOW
 from tests.inbound.conftest import seed_knowledge
@@ -67,6 +68,7 @@ def test_v1_to_v10_are_unchanged_and_a_v10_database_upgrades_intact(tmp_path: Pa
     raw.execute("PRAGMA foreign_keys = ON")
     try:
         assert apply_migrations(raw, FrozenClock(NOW), MIGRATIONS[:10]) == 10
+        allow_current_contact_writes(raw)
     finally:
         raw.close()
     with Database(path) as db:
@@ -159,5 +161,5 @@ def test_offline_and_gmail_only_runs_never_load_telegram_code(tmp_path: Path) ->
 
 def test_requirements_pin_the_only_new_direct_dependency() -> None:
     lines = [line.strip() for line in (APP.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()]
-    assert [line for line in lines if line and not line.startswith("#")][-1] == "requests>=2.31,<3"
+    assert "requests>=2.31,<3" in [line for line in lines if line and not line.startswith("#")]
     assert not any(name in line.lower() for line in lines if not line.startswith("#") for name in ("telegram", "aiogram", "telebot"))

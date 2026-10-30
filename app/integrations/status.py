@@ -34,9 +34,11 @@ from app.integrations.providers import (
     LLMProviderId,
     OperatorProviderId,
     ProviderCategory,
+    WebsiteProviderId,
 )
 from app.integrations.registry import is_implemented, selected
 from app.integrations.secrets import ProviderSecrets
+from app.integrations.website.urls import CallbackTargetError, validate_callback_url, validate_origin
 
 C, P = IntegrationCode, ProviderCategory
 # The code tree. Credential files may live inside it only under ``.local/`` (gitignored).
@@ -46,6 +48,9 @@ LOCAL_DIR = REPO_ROOT / ".local"
 # local/offline/test path: it has a demonstrated false-positive sufficiency path (an unrelated chunk
 # sharing one word) that the claim check cannot always catch for qualitative capability claims.
 PRODUCTION_REQUIRED = (P.EMAIL, P.LLM, P.OPERATOR_CHANNEL, P.KNOWLEDGE, P.EMBEDDINGS)
+# WEBSITE is deliberately not required: a Gmail-only deployment stays complete without it.
+# A website secret shorter than this is guessable by anyone who can reach the endpoint.
+MIN_WEBSITE_SECRET_CHARS = 32
 # A Telegram bot token's shape (<bot id>:<secret>); the value itself is never reported.
 TELEGRAM_TOKEN = re.compile(r"^\d{3,}:[A-Za-z0-9_-]{20,}$")
 
@@ -62,14 +67,19 @@ VARIABLES: dict[tuple[str, str], str] = {
     ("embeddings", "provider"): "EMBEDDINGS_PROVIDER", ("embeddings", "model"): "EMBEDDINGS_MODEL",
     ("embeddings", "dimensions"): "EMBEDDINGS_DIMENSIONS", ("embeddings", "timeout_seconds"): "EMBEDDINGS_TIMEOUT_SECONDS",
     ("embeddings", "min_similarity"): "EMBEDDINGS_MIN_SIMILARITY",
+    ("website", "provider"): "WEBSITE_PROVIDER", ("website", "callback_url"): "WEBSITE_CALLBACK_URL",
+    ("website", "allow_internal_callback"): "WEBSITE_ALLOW_INTERNAL_CALLBACK",
+    ("website", "timeout_seconds"): "WEBSITE_TIMEOUT_SECONDS", ("website", "allowed_origins"): "WEBSITE_ALLOWED_ORIGINS",
 }
 SECRET_VARIABLES: dict[tuple[str, str], str] = {
     ("gmail", "client_id"): "GMAIL_CLIENT_ID", ("gmail", "client_secret"): "GMAIL_CLIENT_SECRET",
     ("gmail", "refresh_token"): "GMAIL_REFRESH_TOKEN", ("llm", "api_key"): "LLM_API_KEY",
     ("telegram", "bot_token"): "TELEGRAM_BOT_TOKEN", ("embeddings", "api_key"): "EMBEDDINGS_API_KEY",
+    ("website", "shared_secret"): "WEBSITE_SHARED_SECRET", ("website", "callback_secret"): "WEBSITE_CALLBACK_SECRET",
 }
 CATEGORY_OF_SECTION = {"email": P.EMAIL, "llm": P.LLM, "operator": P.OPERATOR_CHANNEL, "knowledge": P.KNOWLEDGE,
-                       "embeddings": P.EMBEDDINGS, "gmail": P.EMAIL, "telegram": P.OPERATOR_CHANNEL}
+                       "embeddings": P.EMBEDDINGS, "gmail": P.EMAIL, "telegram": P.OPERATOR_CHANNEL,
+                       "website": P.WEBSITE}
 
 
 class ProviderState(StrEnum):
@@ -109,8 +119,10 @@ class IntegrationStatus(CoreModel):
 
 
 def evaluate(config: IntegrationConfig, secrets: ProviderSecrets, *, mailboxes: Iterable[str] = (),
-             operator_ids: Iterable[str] = (), extra: Iterable[IntegrationProblem] = ()) -> IntegrationStatus:
-    """``extra``: problems found while parsing (e.g. an unknown provider ID)."""
+             operator_ids: Iterable[str] = (), extra: Iterable[IntegrationProblem] = (),
+             production: bool = False) -> IntegrationStatus:
+    """``extra``: problems found while parsing (e.g. an unknown provider ID). ``production``:
+    the rules that only PRODUCTION mode enforces (HTTPS even for an opted-in internal callback)."""
     extra = tuple(extra)
     unknown = {p.category for p in extra if p.code is C.UNKNOWN_PROVIDER}
     # With an unknown provider ID nothing is "not selected": only the unknown ID is reported.
@@ -121,6 +133,7 @@ def evaluate(config: IntegrationConfig, secrets: ProviderSecrets, *, mailboxes: 
     _operator(config, secrets, tuple(operator_ids), problems)
     _knowledge(config, problems)
     _embeddings(config, secrets, problems)
+    _website(config, secrets, problems, production=production)
     statuses = []
     for category, provider in selected(config):
         own = tuple(dict.fromkeys(p.render() for p in problems if p.category is category))
@@ -140,6 +153,8 @@ def evaluate(config: IntegrationConfig, secrets: ProviderSecrets, *, mailboxes: 
             state = ProviderState.CONFIGURED
             if category is P.OPERATOR_CHANNEL:
                 authorization = "TOKEN_PRESENT"
+            elif category is P.WEBSITE:
+                authorization = "SECRET_PRESENT"
         statuses.append(ProviderStatus(
             category=category, provider=provider, state=state, configuration_valid=not own, implemented=implemented,
             authorization=authorization, capability_available=state is ProviderState.CONFIGURED, problems=own,
@@ -170,7 +185,7 @@ def _unselected(config: IntegrationConfig, secrets: ProviderSecrets) -> list[Int
     never silently ignored."""
     found: list[IntegrationProblem] = []
     for section, model in (("email", config.email), ("llm", config.llm), ("operator", config.operator),
-                           ("embeddings", config.embeddings)):
+                           ("embeddings", config.embeddings), ("website", config.website)):
         if model.provider.value != "NONE":
             continue
         for name in sorted(model.model_fields_set - {"provider"}):
@@ -178,7 +193,8 @@ def _unselected(config: IntegrationConfig, secrets: ProviderSecrets) -> list[Int
     owners = {"gmail": config.email.provider is not EmailProviderId.GMAIL,
               "llm": config.llm.provider is LLMProviderId.NONE,
               "telegram": config.operator.provider is not OperatorProviderId.TELEGRAM,
-              "embeddings": config.embeddings.provider is EmbeddingsProviderId.NONE}
+              "embeddings": config.embeddings.provider is EmbeddingsProviderId.NONE,
+              "website": config.website.provider is WebsiteProviderId.NONE}
     for (section, name), variable in SECRET_VARIABLES.items():
         if owners[section] and getattr(getattr(secrets, section), name) is not None:
             found.append(_problem(CATEGORY_OF_SECTION[section], C.PROVIDER_NOT_SELECTED, variable))
@@ -228,6 +244,39 @@ def _embeddings(config: IntegrationConfig, secrets: ProviderSecrets, problems: l
         problems.append(_problem(P.EMBEDDINGS, C.MISSING_SETTING, "EMBEDDINGS_MODEL"))
     if secrets.embeddings.api_key is None:
         problems.append(_problem(P.EMBEDDINGS, C.MISSING_SECRET, "EMBEDDINGS_API_KEY"))
+
+
+def _website(config: IntegrationConfig, secrets: ProviderSecrets, problems: list[IntegrationProblem], *,
+             production: bool) -> None:
+    """Shapes only: nothing is contacted and no hostname is resolved here. A problem names the
+    variable, never the URL or a secret."""
+    website = config.website
+    if website.provider is WebsiteProviderId.NONE:
+        return
+    shared, callback = secrets.website.shared_secret, secrets.website.callback_secret
+    if shared is None:
+        problems.append(_problem(P.WEBSITE, C.MISSING_SECRET, "WEBSITE_SHARED_SECRET"))
+    elif len(shared.get_secret_value()) < MIN_WEBSITE_SECRET_CHARS:
+        problems.append(_problem(P.WEBSITE, C.INVALID_PROVIDER_CONFIG, "WEBSITE_SHARED_SECRET"))
+    if website.callback_url is None:
+        if callback is not None:  # polling delivery signs nothing
+            problems.append(_problem(P.WEBSITE, C.INVALID_PROVIDER_CONFIG, "WEBSITE_CALLBACK_SECRET"))
+    else:
+        try:
+            validate_callback_url(website.callback_url, allow_internal=website.allow_internal_callback, production=production)
+        except CallbackTargetError:
+            problems.append(_problem(P.WEBSITE, C.INVALID_PROVIDER_CONFIG, "WEBSITE_CALLBACK_URL"))
+        if callback is None:
+            problems.append(_problem(P.WEBSITE, C.MISSING_SECRET, "WEBSITE_CALLBACK_SECRET"))
+        elif len(callback.get_secret_value()) < MIN_WEBSITE_SECRET_CHARS:
+            problems.append(_problem(P.WEBSITE, C.INVALID_PROVIDER_CONFIG, "WEBSITE_CALLBACK_SECRET"))
+        elif shared is not None and callback.get_secret_value() == shared.get_secret_value():
+            problems.append(_problem(P.WEBSITE, C.SECRET_SOURCE_INVALID, "WEBSITE_CALLBACK_SECRET"))
+    for origin in website.allowed_origins:
+        try:
+            validate_origin(origin)
+        except CallbackTargetError:
+            problems.append(_problem(P.WEBSITE, C.INVALID_PROVIDER_CONFIG, "WEBSITE_ALLOWED_ORIGINS"))
 
 
 def _operator(config: IntegrationConfig, secrets: ProviderSecrets, operator_ids: tuple[str, ...],

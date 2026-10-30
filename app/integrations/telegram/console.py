@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 
 from app.commercial.terms import term_row_id
 from app.core.enums import (
+    Channel,
     ConversationStatus,
     EscalationResolution,
     LeadStatus,
@@ -66,7 +67,7 @@ from app.operator import (
     TakeOwnership,
     UpdateObjection,
 )
-from app.operator.models import OperatorCredential
+from app.operator.models import EmailText, OperatorCredential
 from app.orchestration import ExecutionAction, ExecutionOwner, ExecutionQueue, SalesExecutionPlan, SalesOrchestrator
 from app.persistence import (
     Clock,
@@ -521,6 +522,8 @@ class TelegramConsole:
                  f"Lead {short(plan.lead_id)} - {lead.stage.value}, {lead.status.value}"]
         if lead.contact_email:
             lines.append(f"Contact: {lead.contact_email}")
+        elif lead.contact_email is None and plan.action in (A.REVIEW_REPLY_DRAFT, A.ESCALATION_REVIEW):
+            lines.append("Contact: anonymous website visitor")
         if plan.reasons:
             lines.append("Why: " + ", ".join(plan.reasons))
         if plan.blockers:
@@ -529,11 +532,14 @@ class TelegramConsole:
         action, refs = plan.action, plan.refs
         if action in (A.REVIEW_REPLY_DRAFT, A.REVIEW_CAMPAIGN_DRAFT) and refs.outbound_ids:
             draft = self._ops.get_draft(credential, refs.outbound_ids[0])
+            website = draft.customer is not None and draft.customer.channel is Channel.WEBSITE
             if draft.customer is not None:
+                lines.append(f"Channel: {draft.customer.channel.value}")
+                lines += _visitor_lines(draft.customer)
                 lines += ["", "Customer wrote (untrusted):", excerpt(draft.customer.body_text, 800)]
             kind = "first touch" if draft.kind is OutboundKind.FIRST_TOUCH else draft.kind.value.lower().replace("_", " ")
-            lines += ["", f"Draft {kind} - subject: {excerpt(draft.generated_draft.subject, 150)}",
-                      excerpt(draft.generated_draft.body, 1500)]
+            heading = f"Draft {kind} (no subject on the website):" if website else f"Draft {kind} - subject: {excerpt(draft.generated_draft.subject, 150)}"
+            lines += ["", heading, excerpt(draft.generated_draft.body, 1500)]
             if action is A.REVIEW_REPLY_DRAFT and not draft.evidence:
                 # Generated text that cites no approved knowledge: only the reviewer can catch an
                 # unsupported capability claim the deterministic checks cannot recognize.
@@ -546,6 +552,8 @@ class TelegramConsole:
             escalation = self._ops.get_escalation(credential, refs.escalation_ids[0])
             lines.append("Reasons: " + ", ".join(r.value for r in escalation.reasons))
             if escalation.customer is not None:
+                lines.append(f"Channel: {escalation.customer.channel.value}")
+                lines += _visitor_lines(escalation.customer)
                 lines += ["", "Customer wrote (untrusted):", excerpt(escalation.customer.body_text, 800)]
             row = [("Resolve: no action", encode(Action.RESOLVE_NO_ACTION, escalation.escalation_id, escalation.version)),
                    ("Resolve: I replied", encode(Action.RESOLVE_REPLIED, escalation.escalation_id, escalation.version))]
@@ -618,6 +626,11 @@ class TelegramConsole:
             self._api.edit_message_text(chat_id, message_id, f"[{note}] This card is closed.")
         except TelegramError:
             pass
+
+
+def _visitor_lines(customer: EmailText) -> list[str]:
+    """What a website visitor typed about themselves: shown as a claim, never as a fact."""
+    return [f"Visitor says (unverified): {excerpt(customer.visitor_claim, 200)}"] if customer.visitor_claim else []
 
 
 class _Once:

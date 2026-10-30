@@ -21,6 +21,7 @@ class PolicyReason(StrEnum):
 
     DNC_EMAIL = "DNC_EMAIL"
     DNC_DOMAIN = "DNC_DOMAIN"
+    DNC_VISITOR = "DNC_VISITOR"
     INVALID_OR_BOUNCED_ADDRESS = "INVALID_OR_BOUNCED_ADDRESS"
     CAMPAIGN_NOT_ACTIVE = "CAMPAIGN_NOT_ACTIVE"
     CAMPAIGN_PAUSED = "CAMPAIGN_PAUSED"
@@ -60,6 +61,7 @@ _SKIP, _ESCALATE, _HOLD = OutboundDecision.SKIP, OutboundDecision.ESCALATE, Outb
 REASON_DECISIONS: Mapping[PolicyReason, OutboundDecision] = {
     PolicyReason.DNC_EMAIL: _SKIP,
     PolicyReason.DNC_DOMAIN: _SKIP,
+    PolicyReason.DNC_VISITOR: _SKIP,
     PolicyReason.INVALID_OR_BOUNCED_ADDRESS: _SKIP,
     PolicyReason.CAMPAIGN_NOT_ACTIVE: _HOLD,
     PolicyReason.CAMPAIGN_PAUSED: _HOLD,

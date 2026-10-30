@@ -23,6 +23,7 @@ from app.core.enums.commercial import (
     TermType,
     ValueKind,
 )
+from app.core.enums.channel import Channel
 from app.core.enums.dnc import DNCReason, DNCScope
 from app.core.enums.email import EmailDirection
 from app.core.enums.escalation import (
@@ -77,6 +78,7 @@ from app.core.enums.reply import (
 )
 
 __all__ = [
+    "Channel",
     "CommercialAction",
     "CommercialBlocker",
     "CommercialStage",

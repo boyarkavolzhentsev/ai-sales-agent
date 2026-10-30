@@ -11,7 +11,9 @@ Adapters are the existing boundary Protocols; a future real provider implements 
 - ``MailboxReader`` (Stage 16 inbound mailbox sync; Gmail),
 - ``EmbeddingTransport`` (Stage 19): when configured, Stage 6 retrieves knowledge
   semantically (``SemanticRetriever``) and ``knowledge-index`` embeds approved chunks;
-  without it, retrieval stays lexical and nothing is embedded.
+  without it, retrieval stays lexical and nothing is embedded,
+- a second ``EmailTransport`` for the website channel (Stage 21): optional, and Stage 8 routes
+  by the thread's channel, so a website reply passes exactly the same gates as an email.
 The Stage 14 execution coordinator is built over the same subsystem instances and is told
 which capabilities exist, so a missing adapter only makes an action non-executable.
 The offline default configures none of the provider adapters, so the capabilities that
@@ -34,6 +36,7 @@ from app.enrichment import EnrichmentService
 from app.inbound import InboundService
 from app.integrations import ProviderConnectors, build_provider_adapters
 from app.integrations.mailbox import MailboxReader, MailboxSync
+from app.integrations.website.inbox import WebsiteInbox
 from app.knowledge import KnowledgeIndexer, LexicalRetriever, SemanticRetriever
 from app.llm import LLMTransport, StructuredLLM
 from app.operator import OperatorAuthenticator, OperatorCredential, OperatorService
@@ -64,6 +67,7 @@ class Adapters:
     mailbox: MailboxReader | None = None
     operator_channel: Any = None  # the Telegram adapters (Stage 17)
     embeddings_transport: EmbeddingTransport | None = None  # semantic retrieval (Stage 19)
+    website_transport: EmailTransport | None = None  # website reply delivery (Stage 21)
 
 
 def offline_adapters() -> Adapters:
@@ -97,6 +101,8 @@ def configured_adapters(config: RuntimeConfig, base: Adapters | None = None,
     if built.embeddings_transport is not None:
         # Independent of the LLM provider; building it makes no request.
         adapters = replace(adapters, embeddings_transport=built.embeddings_transport)
+    if built.website_transport is not None:
+        adapters = replace(adapters, website_transport=built.website_transport)  # building it makes no request
     if built.operator_channel is not None:
         # Telegram credentials are verified by Telegram's authenticator; any other scheme
         # still goes to the configured one (DenyAll in production, injected in tests).
@@ -118,12 +124,13 @@ class Capabilities:
     commercial_extraction: bool = False
     sales_advice: bool = False
     semantic_retrieval: bool = False
+    website: bool = False
 
     @classmethod
     def of(cls, adapters: Adapters) -> "Capabilities":
         # Reconciliation resolves attempts made by a transport; both belong to one provider.
         return cls(
-            dispatch=adapters.email_transport is not None,
+            dispatch=adapters.email_transport is not None or adapters.website_transport is not None,
             reconciliation=adapters.email_transport is not None and adapters.reconciler is not None,
             inbound=adapters.llm_transport is not None,
             email_sync=adapters.mailbox is not None,
@@ -132,6 +139,7 @@ class Capabilities:
             commercial_extraction=adapters.commercial_extractor is not None,
             sales_advice=adapters.sales_advisor is not None,
             semantic_retrieval=adapters.embeddings_transport is not None,
+            website=adapters.website_transport is not None,
         )
 
 
@@ -152,14 +160,16 @@ class Services:
     operator_channel: Any = None  # OperatorChannelSync, composed by the runtime (Stage 17)
     enrichment: EnrichmentService | None = None  # durable Stage 12/13 extraction jobs (Stage 18)
     knowledge_indexer: KnowledgeIndexer | None = None  # embeds approved chunks (Stage 19)
+    website_inbox: WebsiteInbox | None = None  # the durable website inbox (Stage 21)
 
 
 def build_services(db: Database, clock: Clock, config: RuntimeConfig, adapters: Adapters) -> Services:
     campaign_config = config.campaign_config()
     follow_up_config = config.follow_up_config()
     dispatch = None
-    if adapters.email_transport is not None:
-        dispatch = DispatchService(db, clock, config.dispatch_config(), adapters.email_transport, adapters.reconciler)
+    if adapters.email_transport is not None or adapters.website_transport is not None:
+        dispatch = DispatchService(db, clock, config.dispatch_config(), adapters.email_transport, adapters.reconciler,
+                                   website_transport=adapters.website_transport)
     embeddings = adapters.embeddings_transport
     settings = config.integrations.embeddings
     knowledge = (SemanticRetriever(db, embeddings, min_similarity=settings.min_similarity) if embeddings is not None
@@ -213,4 +223,11 @@ def build_services(db: Database, clock: Clock, config: RuntimeConfig, adapters: 
         mailbox_sync=MailboxSync(db, clock, adapters.mailbox) if adapters.mailbox is not None else None,
         enrichment=enrichment,
         knowledge_indexer=indexer,
+        website_inbox=_website_inbox(db, clock, config) if adapters.website_transport is not None else None,
     )
+
+
+def _website_inbox(db: Database, clock: Clock, config: RuntimeConfig) -> WebsiteInbox:
+    website = config.integrations.website
+    assert website.endpoint is not None  # a website transport exists only when the provider is selected
+    return WebsiteInbox(db, clock, provider=website.slug, endpoint=website.endpoint)

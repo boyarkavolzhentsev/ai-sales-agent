@@ -9,6 +9,7 @@ import pytest
 
 from app.core.enums import OpportunityStatus, QualificationStatus, RevisionStatus
 from app.persistence import AlreadyExistsError, Database, FrozenClock, IntegrityError
+from tests.compat import allow_current_contact_writes
 from app.persistence.migrations import MIGRATIONS, apply_migrations, current_version, latest_version
 from tests.commercial.builders import approve, current, ready_draft
 from tests.inbound.builders import NOW
@@ -36,6 +37,7 @@ def test_a_v8_database_upgrades_with_its_pipeline_data_intact(tmp_path: Path) ->
     raw.execute("PRAGMA foreign_keys = ON")
     try:
         assert apply_migrations(raw, FrozenClock(NOW), MIGRATIONS[:8]) == 8
+        allow_current_contact_writes(raw)
     finally:
         raw.close()
     with Database(path) as db:
@@ -136,4 +138,5 @@ def test_no_float_arithmetic_on_money() -> None:
 def test_no_new_external_dependencies() -> None:
     lines = [line.strip() for line in (APP.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert [line.split(">")[0].split("<")[0].split("=")[0] for line in lines if line and not line.startswith("#")] == [
-        "pydantic", "tzdata", "PyYAML", "google-auth[requests]", "google-auth-oauthlib", "requests"]  # Stages 16-17: Gmail OAuth, Telegram HTTPS
+        "pydantic", "tzdata", "PyYAML", "google-auth[requests]", "google-auth-oauthlib", "requests",  # Stages 16-17
+        "fastapi", "uvicorn"]  # Stage 21: the website API

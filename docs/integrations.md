@@ -3,7 +3,8 @@
 Stage 15 added the configuration foundation real providers plug into; Stage 16 added the
 first real provider, **Gmail**; Stage 17 added **Telegram** as the operator channel; Stage 18
 added the live **LLM** providers (OpenAI, Anthropic, Gemini); Stage 19 added **embeddings**
-(OpenAI, Gemini) for semantic retrieval over the approved local knowledge. Selecting a provider that is not implemented yet validates
+(OpenAI, Gemini) for semantic retrieval over the approved local knowledge; Stage 21 added the
+optional **website** channel. Selecting a provider that is not implemented yet validates
 its configuration and reports `NOT_IMPLEMENTED`; its capability stays unavailable and
 nothing contacts it.
 
@@ -16,6 +17,7 @@ nothing contacts it.
 | Operator channel | `SALES_AGENT_OPERATOR_PROVIDER` | `NONE`, `TELEGRAM` | `TELEGRAM` (Stage 17) |
 | Knowledge | `SALES_AGENT_KNOWLEDGE_PROVIDER` | `LOCAL` | `LOCAL` (the local approved-knowledge index) |
 | Embeddings | `SALES_AGENT_EMBEDDINGS_PROVIDER` | `NONE`, `OPENAI`, `GEMINI` | both (Stage 19; required in production) |
+| Website | `SALES_AGENT_WEBSITE_PROVIDER` | `NONE`, `HTTP` | `HTTP` (Stage 21; optional, never required in production) |
 
 Provider-specific variables (`NONE` needs none; a setting or secret for a provider that
 is not selected is rejected with `PROVIDER_NOT_SELECTED`):
@@ -43,6 +45,14 @@ is not selected is rejected with `PROVIDER_NOT_SELECTED`):
   `EMBEDDINGS_DIMENSIONS` (1-8192; a reduced output size for models that support it; default:
   the model's native size), `EMBEDDINGS_TIMEOUT_SECONDS` (1-120, default 30) and
   `EMBEDDINGS_MIN_SIMILARITY` (a decimal between 0 and 1, default `0.30`).
+- **HTTP** website: the secret `WEBSITE_SHARED_SECRET` (at least 32 characters; verifies inbound
+  requests). Optional: `WEBSITE_CALLBACK_URL` (HTTPS and a public host; without it the website polls),
+  with the secret `WEBSITE_CALLBACK_SECRET` (required with a URL, refused without one, at least 32
+  characters and different from the shared secret); `WEBSITE_ALLOW_INTERNAL_CALLBACK` (`true`/`false`,
+  default `false`: allow a private or loopback callback; production still requires HTTPS);
+  `WEBSITE_TIMEOUT_SECONDS` (bound of every callback, 1-60, default 10); `WEBSITE_ALLOWED_ORIGINS`
+  (comma-separated exact origins for CORS; `*` is refused; default: none). See
+  [website-integration.md](website-integration.md).
 
 All names carry the `SALES_AGENT_` prefix. Unknown `SALES_AGENT_*` variables are rejected.
 

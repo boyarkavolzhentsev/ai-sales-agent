@@ -23,7 +23,7 @@ from app.commercial.state import gather as gather_commercial
 from app.commercial.state import next_action as commercial_next_action
 from app.commercial.state import stage as commercial_stage
 from app.conversation.policy import FollowUpConfig, FollowUpFacts, load_facts, schedule_blockers
-from app.core.enums import CommercialStage, EscalationStatus, OutboundStatus
+from app.core.enums import Channel, CommercialStage, EscalationStatus, OutboundStatus
 from app.core.models import TERMINAL_CONVERSATION_STATUSES, Campaign, Escalation, OutboundMessage
 from app.dispatch.gates import claim_gate_codes
 from app.dispatch.models import DispatchConfig
@@ -48,6 +48,8 @@ class LeadSnapshot:
     contact_messages: tuple[OutboundMessage, ...]
     attempts: tuple[DispatchAttempt, ...]
     unresolved_outbound_ids: tuple[str, ...]  # SENDING or an unresolved attempt
+    # The unresolved ones no lookup can ever resolve (website delivery): a person must check.
+    manual_recovery_ids: frozenset[str]
     conflict_outbound_ids: tuple[str, ...]  # late-acceptance conflict evidence
     escalations: tuple[Escalation, ...]  # open ones, of this lead
     pending_review: tuple[OutboundMessage, ...]  # this lead's drafts awaiting review, oldest first
@@ -73,6 +75,7 @@ def gather(uow: UnitOfWork, lead_id: str, *, qualification: QualificationProfile
     attempts = tuple(a for m in messages for a in uow.dispatch_attempts.list_for_outbound(m.outbound_id))
     unresolved = {a.outbound_id for a in attempts if a.state in UNRESOLVED_ATTEMPT_STATES}
     unresolved |= {m.outbound_id for m in messages if m.status is OutboundStatus.SENDING}
+    manual = {a.outbound_id for a in attempts if a.state in UNRESOLVED_ATTEMPT_STATES and a.channel is not Channel.EMAIL}
     conflicts = {a.outbound_id for a in attempts if a.late_acceptance_provider_message_id is not None}
     own = sorted((m for m in messages if m.lead_id == lead.lead_id), key=lambda m: (m.created_at, m.outbound_id))
     approved = tuple(m for m in own if m.status is OutboundStatus.OPERATOR_APPROVED)
@@ -88,7 +91,8 @@ def gather(uow: UnitOfWork, lead_id: str, *, qualification: QualificationProfile
         commercial_next=commercial_next_action(commercial, commercial_facts) if commercial_facts else None,
         commercial_stage=commercial_stage(commercial, commercial_facts) if commercial_facts else None,
         contact_messages=messages, attempts=attempts,
-        unresolved_outbound_ids=tuple(sorted(unresolved)), conflict_outbound_ids=tuple(sorted(conflicts)),
+        unresolved_outbound_ids=tuple(sorted(unresolved)), manual_recovery_ids=frozenset(manual),
+        conflict_outbound_ids=tuple(sorted(conflicts)),
         escalations=tuple(sorted((e for e in uow.escalations.list_by_lead(lead.lead_id) if e.status in OPEN_ESCALATIONS),
                                  key=lambda e: (e.created_at, e.escalation_id))),
         pending_review=tuple(m for m in own if m.status in REVIEW_STATUSES),

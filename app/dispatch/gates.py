@@ -11,6 +11,9 @@ message must be exactly the version the approval produced.
 Recipient binding: a reply goes to the sender of the customer email it answers (an
 immutable stored message), which must still be the lead's contact and a participant of
 the thread. It is sent from the thread's mailbox, which must be one of ours.
+
+Channel binding: the channel is the thread's, never the caller's. A website thread takes
+replies only (no campaign touch, no follow-up), from our configured website endpoint.
 """
 
 from dataclasses import dataclass
@@ -18,7 +21,8 @@ from datetime import datetime
 
 from app.campaign.guards import campaign_blockers_for
 from app.conversation.guards import follow_up_dispatch_blockers
-from app.core.enums import ActorType, CampaignMemberStatus, OutboundDecision, OutboundKind, RefKind
+from app.conversation.state import is_follow_up
+from app.core.enums import ActorType, CampaignMemberStatus, Channel, OutboundDecision, OutboundKind, RefKind
 from app.core.models import Campaign, EmailMessage, EmailThread, OutboundMessage, ProspectContact
 from app.dispatch.models import DispatchCode, DispatchConfig
 from app.inbound.records import ref
@@ -88,15 +92,19 @@ def bind(uow: UnitOfWork, outbound: OutboundMessage, config: DispatchConfig) -> 
     codes: list[str] = []
     if (
         trigger.thread_id != thread.thread_id
-        or trigger.from_address != contact.email
-        or contact.email not in thread.participant_addresses
+        or trigger.from_address != contact.identity
+        or contact.identity not in thread.participant_addresses
+        or trigger.channel is not thread.channel
     ):
         codes.append(DispatchCode.RECIPIENT_MISMATCH)
-    if thread.mailbox not in config.sender_mailboxes or trigger.mailbox != thread.mailbox:
+    ours = config.sender_mailboxes if thread.channel is Channel.EMAIL else (config.website_endpoint,)
+    if thread.mailbox not in ours or trigger.mailbox != thread.mailbox:
         codes.append(DispatchCode.SENDER_NOT_ALLOWED)
+    if thread.channel is not Channel.EMAIL and is_follow_up(outbound):
+        codes.append(DispatchCode.CHANNEL_NOT_ALLOWED)
     company = uow.companies.get(contact.company_id) if contact.company_id else None
     binding = Binding(
-        recipient=contact.email, sender_mailbox=thread.mailbox, contact=contact,
+        recipient=contact.identity, sender_mailbox=thread.mailbox, contact=contact,
         company_domain=company.domain if company else None, thread=thread, trigger=trigger,
     )
     return binding, codes
@@ -112,12 +120,14 @@ def _bind_campaign_touch(uow: UnitOfWork, outbound: OutboundMessage, config: Dis
     if thread is None or contact is None or lead is None or campaign is None:
         return None, [DispatchCode.RECIPIENT_MISMATCH]
     codes: list[str] = []
-    if contact.email not in thread.participant_addresses or thread.lead_id != lead.lead_id or lead.contact_id != contact.contact_id:
+    if thread.channel is not Channel.EMAIL or contact.email is None:  # campaigns are email-only
+        codes.append(DispatchCode.CHANNEL_NOT_ALLOWED)
+    if contact.identity not in thread.participant_addresses or thread.lead_id != lead.lead_id or lead.contact_id != contact.contact_id:
         codes.append(DispatchCode.RECIPIENT_MISMATCH)
     if thread.mailbox != campaign.sending_mailbox or thread.mailbox not in config.sender_mailboxes:
         codes.append(DispatchCode.SENDER_NOT_ALLOWED)
     company = uow.companies.get(contact.company_id) if contact.company_id else None
-    return Binding(recipient=contact.email, sender_mailbox=thread.mailbox, contact=contact,
+    return Binding(recipient=contact.identity, sender_mailbox=thread.mailbox, contact=contact,
                    company_domain=company.domain if company else None, thread=thread, trigger=None, campaign=campaign), codes
 
 

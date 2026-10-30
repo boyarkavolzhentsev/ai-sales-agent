@@ -110,6 +110,7 @@ class CapabilityReport(CoreModel):
     commercial_extraction: bool = False
     sales_advice: bool = False
     semantic_retrieval: bool = False  # an embeddings provider is configured (Stage 19)
+    website: bool = False  # the website channel is configured (Stage 21)
 
 
 class KnowledgeIndexResult(CoreModel):
@@ -133,6 +134,7 @@ class ServiceTickResult(CoreModel):
 
     correlation_id: str
     email_sync: dict[str, object] | None = None
+    website_sync: dict[str, object] | None = None
     ai_recovery: dict[str, object] | None = None
     tick: RuntimeTickResult | None = None
     operator_sync: dict[str, object] | None = None
@@ -140,7 +142,7 @@ class ServiceTickResult(CoreModel):
 
     @property
     def ok(self) -> bool:
-        statuses = [phase.get("status") for phase in (self.email_sync, self.ai_recovery, self.operator_sync) if phase]
+        statuses = [phase.get("status") for phase in (self.email_sync, self.website_sync, self.ai_recovery, self.operator_sync) if phase]
         return not self.errors and (self.tick is None or self.tick.ok) and not any(
             s in ("ERROR", "RECOVERY_REQUIRED") for s in statuses)
 

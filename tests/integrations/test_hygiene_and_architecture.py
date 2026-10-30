@@ -93,15 +93,16 @@ def test_integration_layer_has_no_network_sdk_persistence_or_business_dependency
 
 def test_only_the_runtime_depends_on_the_integration_layer() -> None:
     offenders = [f"{p.relative_to(APP)}: {n}" for p in APP.rglob("*.py")
-                 if not p.is_relative_to(APP / "runtime") and not p.is_relative_to(INTEGRATIONS)
+                 if not p.is_relative_to(APP / "runtime") and not p.is_relative_to(APP / "web")  # the second composition root
+                 and not p.is_relative_to(INTEGRATIONS)
                  for n in imports(p) if matches(n, ("app.integrations",))]
     assert offenders == []
 
 
 def test_no_schema_change() -> None:
-    # Stage 15 changed no schema; v10..v13 are Stages 16/17/18/19 (mailbox sync, operator channel, AI enrichment
-    # jobs, knowledge embeddings).
-    assert MIGRATIONS[8].name == "commercial_decisioning" and latest_version() == len(MIGRATIONS) == 13
+    # Stage 15 changed no schema; v10..v14 are Stages 16/17/18/19/21 (mailbox sync, operator channel, AI enrichment
+    # jobs, knowledge embeddings, the website channel).
+    assert MIGRATIONS[8].name == "commercial_decisioning" and latest_version() == len(MIGRATIONS) == 14
 
 
 def test_no_real_secret_shapes_in_tracked_text() -> None:

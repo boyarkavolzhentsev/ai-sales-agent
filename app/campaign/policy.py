@@ -23,7 +23,6 @@ from enum import StrEnum
 from app.core.enums import (
     CampaignMemberStatus,
     CampaignStatus,
-    DNCScope,
     EmailValidity,
     EscalationStatus,
     LeadStage,
@@ -41,7 +40,7 @@ from app.core.models import (
 from app.conversation.cancellation import UNDISPATCHED_STATUSES
 from app.persistence import UNRESOLVED_ATTEMPT_STATES, UnitOfWork
 from app.policy import PolicyReason
-from app.policy.suppression import evaluate_suppression
+from app.policy.suppression import entries_for, evaluate_suppression
 
 M = CampaignMemberStatus
 
@@ -125,9 +124,7 @@ def load_contact_facts(uow: UnitOfWork, contact_id: str) -> ContactFacts:
     company = uow.companies.get(contact.company_id) if contact is not None and contact.company_id else None
     entries: list[DoNotContactEntry] = []
     if contact is not None:
-        entries += uow.dnc.list_for_value(DNCScope.EMAIL, contact.email)
-        for domain in sorted({contact.email.split("@", 1)[1], *([company.domain] if company else [])}):
-            entries += uow.dnc.list_for_value(DNCScope.DOMAIN, domain)
+        entries += entries_for(uow.dnc, contact.identity, company.domain if company else None)
     messages = tuple(m for lead in uow.leads.list_by_contact(contact_id) for m in uow.outbound.list_by_lead(lead.lead_id))
     unresolved: set[str] = set()
     conflicts: set[str] = set()
@@ -148,9 +145,10 @@ def contact_blockers(facts: ContactFacts, now: datetime, *, own_outbound_id: str
         return [CampaignBlock.CONTACT_MISSING]
     codes: list[str] = []
     domain = facts.company.domain if facts.company else None
-    if evaluate_suppression(facts.contact.email, domain, facts.dnc_entries, now) is not None:
+    if evaluate_suppression(facts.contact.identity, domain, facts.dnc_entries, now) is not None:
         codes.append(CampaignBlock.DO_NOT_CONTACT)
-    if facts.contact.email_validity is EmailValidity.BOUNCED:
+    # Campaigns are email-only: an anonymous website visitor has no address to send to.
+    if facts.contact.email is None or facts.contact.email_validity is EmailValidity.BOUNCED:
         codes.append(CampaignBlock.INVALID_ADDRESS)
     if facts.active_conversations:
         codes.append(CampaignBlock.CONVERSATION_ACTIVE)

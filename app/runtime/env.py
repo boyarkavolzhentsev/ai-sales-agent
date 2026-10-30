@@ -26,7 +26,7 @@ from app.integrations import INTEGRATION_VARIABLES, IntegrationStatus, evaluate,
 from app.llm import SenderIdentity
 from app.persistence import MEMORY
 from app.policy import GlobalDailyLimits, KillSwitchState, LimitPolicy, SendingWindow, Weekday
-from app.runtime.config import RuntimeConfig, RuntimeMode, WorkerSettings
+from app.runtime.config import RuntimeConfig, RuntimeMode, WebSettings, WorkerSettings
 from app.runtime.errors import ConfigError
 
 PREFIX = "SALES_AGENT_"
@@ -36,7 +36,7 @@ REQUIRED = (
     "MAX_FOLLOW_UPS_PER_CONTACT", "MIN_FOLLOW_UP_INTERVAL_HOURS", "KILL_SWITCH", "OPERATOR_IDS",
 )
 OPTIONAL = ("APP_ID", "CODE_VERSION", "KILL_SWITCH_REASON", "WORKER_ID", "BATCH_LIMIT", "POLICY_VERSION",
-            *sorted(INTEGRATION_VARIABLES))
+            "WEB_HOST", "WEB_PORT", "WEB_DOCS_ENABLED", *sorted(INTEGRATION_VARIABLES))
 _DAYS = {"MON": Weekday.MONDAY, "TUE": Weekday.TUESDAY, "WED": Weekday.WEDNESDAY, "THU": Weekday.THURSDAY,
          "FRI": Weekday.FRIDAY, "SAT": Weekday.SATURDAY, "SUN": Weekday.SUNDAY}
 
@@ -76,14 +76,20 @@ def load_config(environ: Mapping[str, str], *, now: datetime) -> RuntimeConfig:
         worker_id=values.get("WORKER_ID", "").strip() or "local-worker",
         batch_limit=parser.integer("BATCH_LIMIT", minimum=1) if values.get("BATCH_LIMIT", "").strip() else 25,
     ))
+    web = parser.build("web", lambda: WebSettings(
+        host=values.get("WEB_HOST", "").strip() or "127.0.0.1",
+        port=parser.integer("WEB_PORT", minimum=1) if values.get("WEB_PORT", "").strip() else 8080,
+        docs_enabled=parser.boolean("WEB_DOCS_ENABLED") if values.get("WEB_DOCS_ENABLED", "").strip() else False,
+    ))
     parsed = parse_integrations(values)
     integrations = evaluate(parsed.config, parsed.secrets, mailboxes=_items(values["MAILBOXES"]),
-                            operator_ids=_items(values["OPERATOR_IDS"]), extra=parsed.problems)
+                            operator_ids=_items(values["OPERATOR_IDS"]), extra=parsed.problems,
+                            production=mode is RuntimeMode.PRODUCTION)
     parser.errors += [problem for status in integrations.providers for problem in status.problems]
-    if parser.errors or limits is None or window is None or worker is None:
+    if parser.errors or limits is None or window is None or worker is None or web is None:
         raise ConfigError(tuple(parser.errors))
     fields: dict[str, object] = {
-        "mode": mode, "database_path": database_path, "limits": limits, "window": window, "worker": worker,
+        "mode": mode, "database_path": database_path, "limits": limits, "window": window, "worker": worker, "web": web,
         "sender": {"sender_name": values["SENDER_NAME"].strip(), "company_name": values["COMPANY_NAME"].strip()},
         "mailboxes": _items(values["MAILBOXES"]), "operator_ids": _items(values["OPERATOR_IDS"]),
         "kill_switch": {"enabled": kill_switch_on, "reason": reason, "changed_at": now, "changed_by": "environment"},
@@ -181,4 +187,5 @@ def inspect_integrations(environ: Mapping[str, str]) -> IntegrationStatus:
     values = {key[len(PREFIX):]: value for key, value in environ.items() if key.startswith(PREFIX)}
     parsed = parse_integrations(values)
     return evaluate(parsed.config, parsed.secrets, mailboxes=_items(values.get("MAILBOXES", "")),
-                    operator_ids=_items(values.get("OPERATOR_IDS", "")), extra=parsed.problems)
+                    operator_ids=_items(values.get("OPERATOR_IDS", "")), extra=parsed.problems,
+                    production=values.get("MODE", "").strip().upper() == RuntimeMode.PRODUCTION.value)

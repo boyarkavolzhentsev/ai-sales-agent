@@ -81,7 +81,7 @@ and `requirements.txt`).
 ```
 python -m app.runtime provider-status      # configuration only: no network, no database
 python -m app.runtime gmail-auth           # once, interactive (see 5); not needed with a refresh token
-python -m app.runtime init                 # create/migrate the database (schema v13)
+python -m app.runtime init                 # create/migrate the database (schema v14)
 python -m app.runtime knowledge-index      # ingest KNOWLEDGE_DIR and embed it (billable)
 python -m app.runtime deployment-check     # must report "ready": true (exit 0)
 python -m app.runtime llm-check            # optional, billable: one tiny request
@@ -103,6 +103,8 @@ production, so run `knowledge-index` before inbound operation.
 | `knowledge-index` | writes the index | embeddings provider, only for chunks without a current vector | **yes** (0 requests when nothing changed) |
 | `llm-check` | none | one LLM request | **yes** |
 | `embeddings-check` | none | one embeddings request | **yes** |
+| `web` | writes the website inbox | nothing | no |
+| `website-sync` | writes | the LLM and embeddings, per accepted website message | **yes, per new message** |
 | `email-sync`, `service-tick` | writes | Gmail; the LLM (classification, drafts, extraction) and embeddings (one query per answerable message) only when there is new customer mail | **yes, per new message** |
 | `ai-recovery-tick` | writes | the LLM, only for due enrichment jobs | **yes, per due job** |
 
@@ -179,6 +181,26 @@ knowledge change and, for scheduled knowledge (`effective_from` in the future), 
 Overlapping runs are safe (durable claims and leases), but keep one scheduler per deployment.
 Each command start verifies Gmail and Telegram (two cheap, non-billable requests).
 
+### The website process (optional)
+
+Only with `SALES_AGENT_WEBSITE_PROVIDER=HTTP`. It is a second, long-running process next to the
+scheduler, on the same database. It does no business work: messages it accepts wait in the durable
+inbox for the next `service-tick`, which runs `website-sync` as its second phase.
+
+```bash
+python -m app.runtime web
+```
+
+Run one worker only (there is no option for more): it is the tested topology on SQLite. The two
+processes share the database file through SQLite's own locking, with short `BEGIN IMMEDIATE`
+transactions; a request that cannot get the lock answers `503` and may be repeated, because
+`message_id` makes every retry safe. Keep both on one host or volume.
+
+The process starts without contacting any provider. It needs `init` to have run, and it serves plain
+HTTP: put TLS in front of it. `GET /health` is liveness and `GET /ready` checks the database and schema.
+
+See [website-integration.md](website-integration.md).
+
 ## 9. Readiness, liveness and observability
 
 - **Liveness / schema:** `python -m app.runtime health` (read-only; exit 0 only when the schema
@@ -247,6 +269,9 @@ database backup together with the old image; never run old code against a migrat
 No code change and no migration: replace the value and the next command uses it.
 - LLM / embeddings key, Telegram bot token: update the secret.
 - Gmail: rotate the OAuth client secret or re-run `gmail-auth` to replace the token file.
+- Website: change the secret on the agent and on the website together, and restart the `web` process
+  (it reads its configuration once, at start). Requests signed with the old secret get `401` meanwhile
+  and can be repeated: `message_id` makes that safe.
 The configuration fingerprint (`cfg-...`) does not change when only a secret changes.
 
 ## 14. Troubleshooting
@@ -296,7 +321,7 @@ Rate limits and UNKNOWN sends are covered by the automated suite; do not provoke
 - [ ] Configuration complete; `provider-status` all `CONFIGURED`; `MODE=production`
 - [ ] Secrets only in the platform's secret store; nothing secret in the image or repository
 - [ ] Persistent volume for the database, token and knowledge; database backed up
-- [ ] `init` done (schema v13)
+- [ ] `init` done (schema v14)
 - [ ] Gmail authorized for the configured address
 - [ ] Telegram operator mapping (private chats, ids in `OPERATOR_IDS`)
 - [ ] Approved knowledge in place; `knowledge-index` with `failed: 0`

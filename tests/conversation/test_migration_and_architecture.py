@@ -12,6 +12,7 @@ import pytest
 from app.core.enums import ConversationStatus, FollowUpJobStatus
 from app.core.models import FollowUpJob
 from app.persistence import AlreadyExistsError, Database, FrozenClock, IntegrityError
+from tests.compat import allow_current_contact_writes
 from app.persistence.migrations import MIGRATIONS, apply_migrations, current_version, latest_version
 from tests.conversation.builders import FIRST_DUE, conversation, jobs, replied_conversation, scheduler
 from app.conversation import conversation_id_for
@@ -37,6 +38,7 @@ def test_stage8_database_upgrades_and_keeps_its_data(tmp_path: Path) -> None:
     raw.execute("PRAGMA foreign_keys = ON")
     try:
         assert apply_migrations(raw, FrozenClock(NOW), MIGRATIONS[:5]) == 5
+        allow_current_contact_writes(raw)
     finally:
         raw.close()
     with Database(path) as db:

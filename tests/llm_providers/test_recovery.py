@@ -17,6 +17,7 @@ from app.enrichment import EnrichmentConfig, job_id_for
 from app.orchestration import ExecutionAction as A
 from app.orchestration import ExecutionOwner as O
 from app.persistence import AIEnrichmentJob, Database, EnrichmentJobStatus, EnrichmentKind, FrozenClock
+from tests.compat import allow_current_contact_writes
 from app.persistence.migrations import MIGRATIONS, apply_migrations, current_version, latest_version
 from app.runtime import Adapters, SalesAgentRuntime, cli, load_config
 from tests.campaign.builders import PROSPECT, campaign_messages
@@ -312,6 +313,7 @@ def test_a_v11_database_upgrades_intact_and_repeatably(tmp_path: Path) -> None:
     raw.execute("PRAGMA foreign_keys = ON")
     try:
         assert apply_migrations(raw, FrozenClock(NOW), MIGRATIONS[:11]) == 11
+        allow_current_contact_writes(raw)
     finally:
         raw.close()
     with Database(path) as db:

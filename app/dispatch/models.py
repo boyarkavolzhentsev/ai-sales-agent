@@ -6,9 +6,9 @@ from typing import Annotated
 
 from pydantic import AwareDatetime, Field
 
-from app.core.enums import OutboundStatus
+from app.core.enums import Channel, OutboundStatus
 from app.core.models.base import CoreModel
-from app.core.models.types import EmailAddress, EntityId, NonEmptyStr, UniqueEmailAddresses
+from app.core.models.types import EntityId, NonEmptyStr, ParticipantAddress, UniqueEmailAddresses
 from app.llm import SenderIdentity
 from app.policy import KillSwitchState, LimitPolicy, SendingWindow
 
@@ -18,6 +18,9 @@ class DispatchConfig(CoreModel):
 
     # Mailboxes this application may send from; a reply goes from its thread's mailbox.
     sender_mailboxes: Annotated[UniqueEmailAddresses, Field(min_length=1)]
+    # Our website endpoint, when the website channel is configured (it replaces the mailbox
+    # on website threads).
+    website_endpoint: ParticipantAddress | None = None
     sender: SenderIdentity
     limits: LimitPolicy
     window: SendingWindow
@@ -64,6 +67,10 @@ class DispatchCode(StrEnum):
     LATE_RESULT_CONFLICT = "LATE_RESULT_CONFLICT"
     # An attempt of this message has durable late acceptance evidence: no further attempt.
     ACCEPTANCE_EVIDENCE_CONFLICT = "ACCEPTANCE_EVIDENCE_CONFLICT"
+    # This kind of message may not go out on this channel (website: replies only).
+    CHANNEL_NOT_ALLOWED = "CHANNEL_NOT_ALLOWED"
+    # The message's channel has no configured transport in this deployment.
+    CHANNEL_UNAVAILABLE = "CHANNEL_UNAVAILABLE"
 
 
 class DispatchResult(CoreModel):
@@ -77,7 +84,7 @@ class DispatchResult(CoreModel):
     permit_id: EntityId | None = None
     reservation_id: EntityId | None = None
     provider_message_id: NonEmptyStr | None = None
-    recipient: EmailAddress | None = None
+    recipient: ParticipantAddress | None = None
     correlation_id: EntityId
     occurred_at: AwareDatetime
     # True when this call returned an already-recorded outcome without a transport call.
@@ -98,6 +105,7 @@ class AttemptView(CoreModel):
     claimed_at: AwareDatetime
     provider_message_id: str | None = None
     late_acceptance_provider_message_id: str | None = None
+    channel: Channel = Channel.EMAIL
 
 
 class DispatchStatusView(CoreModel):

@@ -56,7 +56,7 @@ def outbound_checks(context: PolicyContext) -> list[PolicyCheck]:
     checks: list[PolicyCheck] = []
 
     match = evaluate_suppression(
-        context.contact.email, context.company_domain, context.suppression_entries, context.now
+        context.contact.identity, context.company_domain, context.suppression_entries, context.now
     )
     if match is not None:
         checks.append(

@@ -5,12 +5,13 @@ inside the command's transaction."""
 
 from datetime import datetime
 
-from app.core.enums import ConversationStatus, DNCReason, DNCScope, FollowUpJobStatus, RefKind
+from app.core.enums import ConversationStatus, DNCReason, FollowUpJobStatus, RefKind
 from app.core.models import Conversation, DoNotContactEntry, EntityRef
 from app.conversation.cancellation import cancel_undispatched
 from app.conversation.ids import stable_id
 from app.conversation.state import save, stop_follow_ups
 from app.persistence import UnitOfWork
+from app.policy.suppression import suppression_target
 
 S = ConversationStatus
 
@@ -73,9 +74,10 @@ def suppress_contact(
     Returns (new DNC entry id or None if one was already active, cancelled outbound ids)."""
     contact = uow.contacts.get(contact_id)
     entry_id: str | None = None
-    if contact is not None and not uow.dnc.list_active(DNCScope.EMAIL, contact.email, now):
+    scope, value = suppression_target(contact.identity) if contact is not None else (None, None)
+    if scope is not None and value is not None and not uow.dnc.list_active(scope, value, now):
         entry = DoNotContactEntry(
-            entry_id=stable_id("dnc", "operator", command_id), scope=DNCScope.EMAIL, value=contact.email,
+            entry_id=stable_id("dnc", "operator", command_id), scope=scope, value=value,
             reason=DNCReason.OPERATOR, source_ref=EntityRef(kind=RefKind.OPERATOR_COMMAND, id=command_id),
             created_by=operator_id, created_at=now,
         )

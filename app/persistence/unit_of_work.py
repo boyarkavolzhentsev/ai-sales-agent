@@ -63,6 +63,7 @@ from app.persistence.repositories.sqlite import (
     SqliteProspectContactRepository,
     SqliteProvenanceRepository,
     SqliteQuotaReservationRepository,
+    SqliteWebsiteRepository,
 )
 from app.persistence.transaction import Transaction
 
@@ -114,6 +115,8 @@ class UnitOfWork:
         self.enrichment_jobs = SqliteEnrichmentJobRepository(tx)
         # Knowledge embeddings for semantic retrieval (Stage 19).
         self.knowledge_embeddings = SqliteKnowledgeEmbeddingRepository(tx)
+        # The durable website inbox (Stage 21).
+        self.website = SqliteWebsiteRepository(tx)
 
     def savepoint(self) -> AbstractContextManager[None]:
         """All-or-nothing sub-unit: writes inside it are undone if it raises, while the

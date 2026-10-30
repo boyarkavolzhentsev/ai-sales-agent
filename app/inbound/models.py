@@ -6,19 +6,19 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, AwareDatetime, Field, PositiveInt, StringConstraints, model_validator
 
-from app.core.enums import ClaimCheckStatus, EscalationReason, ReplyDecision
+from app.core.enums import Channel, ClaimCheckStatus, EscalationReason, ReplyDecision
 from app.core.models import IntentClassification, KnowledgeAssessment
 from app.core.models.base import CoreModel
 from app.core.models.types import (
-    EmailAddress,
     EntityId,
     LocaleTag,
     NonEmptyStr,
+    ParticipantAddress,
     Sha256Hex,
     UniqueEmailAddresses,
     UniqueEntityIds,
 )
-from app.core.validation import unique_items
+from app.core.validation import WEBSITE_ENDPOINT_PREFIX, is_email_identity, unique_items
 from app.llm import SenderIdentity
 
 # Stage 6 finalizes only these. AUTO_REPLY is disabled in V1 and rejected by InboundResult.
@@ -42,18 +42,19 @@ class PrefilterOutcome(StrEnum):
 
 
 class InboundEnvelope(CoreModel):
-    """One observed inbound email, independent of any provider API.
+    """One observed inbound customer message, independent of any provider API.
 
-    Only generic email metadata and the headers the deterministic prefilter needs.
-    ``provider_thread_ref`` is recorded but not yet used for threading. Attachments are
-    not processed in V1: ``has_attachments`` makes their presence explicit.
+    Only generic message metadata and the headers the deterministic prefilter needs. On the
+    email channel ``provider_thread_ref`` is recorded but not used for threading; on the
+    website channel it IS the conversation identity, and ``mailbox`` is our website endpoint.
+    Attachments are not processed in V1: ``has_attachments`` makes their presence explicit.
     """
 
     provider: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
     provider_message_id: NonEmptyStr
     internet_message_id: NonEmptyStr | None = None
-    mailbox: EmailAddress
-    from_address: EmailAddress
+    mailbox: ParticipantAddress
+    from_address: ParticipantAddress
     to_addresses: UniqueEmailAddresses = ()
     cc_addresses: UniqueEmailAddresses = ()
     subject: str = ""
@@ -71,6 +72,17 @@ class InboundEnvelope(CoreModel):
     has_attachments: bool = False
     raw_ref: NonEmptyStr
     raw_hash: Sha256Hex
+    channel: Channel = Channel.EMAIL
+
+    @model_validator(mode="after")
+    def _check_channel(self) -> Self:
+        if self.channel is Channel.EMAIL:
+            # A crafted From header must never produce a website identity.
+            if not (is_email_identity(self.mailbox) and is_email_identity(self.from_address)):
+                raise ValueError("an email message needs email addresses")
+        elif self.provider_thread_ref is None or not self.mailbox.startswith(WEBSITE_ENDPOINT_PREFIX):
+            raise ValueError("a website message needs its conversation and our website endpoint")
+        return self
 
 
 class InboundConfig(CoreModel):

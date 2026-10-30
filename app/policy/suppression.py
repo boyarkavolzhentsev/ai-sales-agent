@@ -1,7 +1,9 @@
-"""Pure DNC evaluation. No database access: entries are passed in."""
+"""Pure DNC evaluation. No database access: entries are passed in, or read through the DNC
+repository the caller hands over."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
+from typing import Protocol
 
 from pydantic import AwareDatetime
 
@@ -9,7 +11,7 @@ from app.core.enums import DNCReason, DNCScope
 from app.core.models import DoNotContactEntry
 from app.core.models.base import CoreModel
 from app.core.models.types import EntityId, NonEmptyStr
-from app.core.validation import normalize_domain, normalize_email
+from app.core.validation import is_website_visitor, normalize_domain, normalize_email
 from app.policy.models import PolicyReason
 
 
@@ -24,6 +26,8 @@ class SuppressionMatch(CoreModel):
 
     @property
     def policy_reason(self) -> PolicyReason:
+        if self.scope is DNCScope.WEBSITE_VISITOR:
+            return PolicyReason.DNC_VISITOR
         return PolicyReason.DNC_EMAIL if self.scope is DNCScope.EMAIL else PolicyReason.DNC_DOMAIN
 
 
@@ -38,21 +42,49 @@ def is_entry_in_force(entry: DoNotContactEntry, now: datetime) -> bool:
     return entry.expires_at is None or entry.expires_at > now
 
 
+def suppression_target(identity: str) -> tuple[DNCScope, str]:
+    """The DNC entry that suppresses one participant: its email, or its visitor identity."""
+    if is_website_visitor(identity):
+        return DNCScope.WEBSITE_VISITOR, identity
+    return DNCScope.EMAIL, normalize_email(identity)
+
+
+def suppression_lookups(identity: str, company_domain: str | None) -> tuple[tuple[DNCScope, str], ...]:
+    """Every (scope, value) the registry must be read for, for one participant. An anonymous
+    visitor has no domain of its own: only its identity and a company domain, if any."""
+    target = suppression_target(identity)
+    domains = {*([company_domain] if company_domain else [])}
+    if target[0] is DNCScope.EMAIL:
+        domains.add(target[1].split("@", 1)[1])
+    return (target, *((DNCScope.DOMAIN, domain) for domain in sorted(domains)))
+
+
+class DncReader(Protocol):
+    def list_for_value(self, scope: DNCScope, value: str) -> Sequence[DoNotContactEntry]: ...
+
+
+def entries_for(dnc: DncReader, identity: str, company_domain: str | None) -> list[DoNotContactEntry]:
+    """Every registry entry relevant to one participant (email or website visitor)."""
+    return [entry for scope, value in suppression_lookups(identity, company_domain)
+            for entry in dnc.list_for_value(scope, value)]
+
+
 def evaluate_suppression(
     email: str,
     domain: str | None,
     entries: Iterable[DoNotContactEntry],
     now: datetime,
 ) -> SuppressionMatch | None:
-    """Return the blocking match for ``email``, or None.
+    """Return the blocking match for ``email`` (a participant identity), or None.
 
-    Checked scopes: EMAIL on the normalized address; DOMAIN on the email's own domain
-    and, if given, on ``domain`` (e.g. the company domain). When several entries match,
-    the most specific wins (EMAIL over DOMAIN), then the most restrictive (permanent
-    over expiring, later expiry over earlier), then ``entry_id`` for determinism.
+    Checked scopes: EMAIL on the normalized address (WEBSITE_VISITOR on a visitor identity);
+    DOMAIN on the email's own domain and, if given, on ``domain`` (e.g. the company domain).
+    When several entries match, the most specific wins (EMAIL over DOMAIN), then the most
+    restrictive (permanent over expiring, later expiry over earlier), then ``entry_id`` for
+    determinism.
     """
-    normalized_email = normalize_email(email)
-    domains = {normalized_email.split("@", 1)[1]}
+    target_scope, normalized_email = suppression_target(email)
+    domains = {normalized_email.split("@", 1)[1]} if target_scope is DNCScope.EMAIL else set()
     if domain is not None:
         domains.add(normalize_domain(domain))
 
@@ -60,7 +92,7 @@ def evaluate_suppression(
     for entry in entries:
         if not is_entry_in_force(entry, now):
             continue
-        if entry.scope is DNCScope.EMAIL and entry.value == normalized_email:
+        if entry.scope is target_scope and entry.value == normalized_email:
             matches.append(entry)
         elif entry.scope is DNCScope.DOMAIN and entry.value in domains:
             matches.append(entry)

@@ -1,3 +1,5 @@
 # Development / test dependencies. Not needed at runtime.
 -r requirements.txt
 pytest>=8,<10
+# The local ASGI test client of the website API. No network.
+httpx>=0.27,<1

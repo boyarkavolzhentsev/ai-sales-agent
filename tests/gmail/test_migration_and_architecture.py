@@ -6,6 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from app.persistence import Database, FrozenClock
+from tests.compat import allow_current_contact_writes
 from app.persistence.migrations import MIGRATIONS, apply_migrations, current_version, latest_version
 from tests.inbound.builders import NOW
 from tests.inbound.conftest import seed_knowledge
@@ -57,6 +58,7 @@ def test_v1_to_v9_are_unchanged_and_a_v9_database_upgrades_intact(tmp_path: Path
     raw.execute("PRAGMA foreign_keys = ON")
     try:
         assert apply_migrations(raw, FrozenClock(NOW), MIGRATIONS[:9]) == 9
+        allow_current_contact_writes(raw)
     finally:
         raw.close()
     with Database(path) as db:
@@ -84,8 +86,9 @@ def test_only_composition_ever_selects_gmail() -> None:
 
 
 def test_google_code_lives_only_in_the_gmail_package() -> None:
-    # Stages 17/18/19: the Telegram, LLM and embeddings HTTPS clients use requests (no Google code).
-    https = (APP / "integrations" / "telegram", APP / "integrations" / "llm", APP / "integrations" / "embeddings")
+    # Stages 17/18/19/21: the Telegram, LLM, embeddings and website HTTPS clients use requests (no Google code).
+    https = (APP / "integrations" / "telegram", APP / "integrations" / "llm", APP / "integrations" / "embeddings",
+             APP / "integrations" / "website")
     offenders = [f"{p.relative_to(APP)}: {n}" for p in APP.rglob("*.py") if not p.is_relative_to(GMAIL)
                  for n in imports(p) if matches(n, ("google", "google_auth_oauthlib", "oauthlib", "httplib2", "googleapiclient"))
                  or (matches(n, ("requests",)) and not any(p.is_relative_to(d) for d in https))]
@@ -123,4 +126,4 @@ def test_requirements_add_only_the_official_google_auth_libraries() -> None:
     lines = [line.strip() for line in (APP.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert [line for line in lines if line and not line.startswith("#")] == [
         "pydantic>=2,<3", "tzdata>=2024.1", "PyYAML>=6,<7", "google-auth[requests]>=2.40,<3", "google-auth-oauthlib>=1.2,<2",
-        "requests>=2.31,<3"]  # Stage 17 declares the HTTP stack it imports directly
+        "requests>=2.31,<3", "fastapi>=0.115,<1", "uvicorn>=0.30,<1"]  # Stage 17: requests; Stage 21: the website API

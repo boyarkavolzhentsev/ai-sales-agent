@@ -21,23 +21,26 @@ from app.integrations.config import (
     KnowledgeProviderConfig,
     LLMProviderConfig,
     OperatorChannelConfig,
+    WebsiteProviderConfig,
 )
 from app.integrations.errors import IntegrationCode, IntegrationProblem
 from app.integrations.providers import ProviderCategory
-from app.integrations.secrets import EmbeddingsSecrets, GmailSecrets, LLMSecrets, ProviderSecrets, TelegramSecrets
+from app.integrations.secrets import EmbeddingsSecrets, GmailSecrets, LLMSecrets, ProviderSecrets, TelegramSecrets, WebsiteSecrets
 from app.integrations.status import CATEGORY_OF_SECTION, SECRET_VARIABLES, VARIABLES
 
 SETTING_VARIABLES = frozenset(VARIABLES.values())
 SECRET_NAMES = frozenset(SECRET_VARIABLES.values())
 INTEGRATION_VARIABLES = SETTING_VARIABLES | SECRET_NAMES
 _INTEGERS = frozenset({"GMAIL_POLL_INTERVAL_SECONDS", "GMAIL_TIMEOUT_SECONDS", "LLM_TIMEOUT_SECONDS", "LLM_MAX_OUTPUT_TOKENS",
-                       "TELEGRAM_TIMEOUT_SECONDS", "EMBEDDINGS_TIMEOUT_SECONDS", "EMBEDDINGS_DIMENSIONS"})
+                       "TELEGRAM_TIMEOUT_SECONDS", "EMBEDDINGS_TIMEOUT_SECONDS", "EMBEDDINGS_DIMENSIONS",
+                       "WEBSITE_TIMEOUT_SECONDS"})
+_BOOLEANS = frozenset({"WEBSITE_ALLOW_INTERNAL_CALLBACK"})
 # Plain decimal fractions only ("0.3", "0.35"): no exponent, sign, NaN or infinity.
 _FRACTIONS = frozenset({"EMBEDDINGS_MIN_SIMILARITY"})
 _FRACTION = re.compile(r"^(0|1)?\.\d{1,6}$|^[01]$")
 _SECTIONS: dict[str, type[CoreModel]] = {"email": EmailProviderConfig, "llm": LLMProviderConfig,
                                           "operator": OperatorChannelConfig, "knowledge": KnowledgeProviderConfig,
-                                          "embeddings": EmbeddingsProviderConfig}
+                                          "embeddings": EmbeddingsProviderConfig, "website": WebsiteProviderConfig}
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,7 @@ def parse_integrations(values: Mapping[str, str]) -> ParsedIntegrations:
         llm=LLMSecrets(api_key=secret.get("LLM_API_KEY")),
         telegram=TelegramSecrets(bot_token=secret.get("TELEGRAM_BOT_TOKEN")),
         embeddings=EmbeddingsSecrets(api_key=secret.get("EMBEDDINGS_API_KEY")),
+        website=WebsiteSecrets(shared_secret=secret.get("WEBSITE_SHARED_SECRET"), callback_secret=secret.get("WEBSITE_CALLBACK_SECRET")),
     )
     return ParsedIntegrations(config=config, secrets=secrets, problems=tuple(problems))
 
@@ -95,6 +99,10 @@ def _value(variable: str, text: str) -> object | None:
         return int(text) if text.isdigit() else None
     if variable in _FRACTIONS:
         return float(text) if _FRACTION.fullmatch(text) else None
+    if variable in _BOOLEANS:
+        return {"true": True, "false": False}.get(text.lower())
+    if variable == "WEBSITE_ALLOWED_ORIGINS":
+        return tuple(item.strip() for item in text.split(",") if item.strip())
     if variable == "TELEGRAM_OPERATOR_CHAT_IDS":
         # "<telegram user id>=<operator id>,..." (private chats: the chat id is the user id)
         pairs = [item.strip().split("=", 1) for item in text.split(",") if item.strip()]

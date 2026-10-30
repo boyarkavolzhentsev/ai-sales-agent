@@ -66,6 +66,16 @@ class SqliteConversationRepository:
         )
         return load_all(Conversation, rows)
 
+    def list_waiting_on_email(self, limit: int) -> list[Conversation]:
+        """WAITING_FOR_REPLY conversations that can have follow-ups. Website conversations
+        never get one and stay waiting, so they must not use up a bounded pass."""
+        rows = self._tx.fetch_all(
+            "SELECT c.data FROM conversations AS c JOIN email_threads AS t ON t.thread_id = c.thread_id "
+            "WHERE c.status = 'WAITING_FOR_REPLY' AND COALESCE(json_extract(t.data, '$.channel'), 'EMAIL') = 'EMAIL' "
+            "ORDER BY c.updated_at, c.conversation_id LIMIT ?", (limit,),
+        )
+        return load_all(Conversation, rows)
+
     def update(self, conversation: Conversation, expected_version: int) -> None:
         require_next_version(conversation.version, expected_version)
         cursor = self._tx.execute(

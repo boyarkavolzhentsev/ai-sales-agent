@@ -13,7 +13,8 @@ only when that provider is selected, so an offline deployment never loads it. Bu
 one read (the account profile) to confirm the mailbox; it never starts the interactive
 OAuth flow. Building Telegram adapters makes one ``getMe`` call to prove the bot token
 works. Building an LLM or embeddings adapter makes no request at all (no billable call at
-startup).
+startup). Building the website adapter is pure as well: no callback is made until an operator
+approved a reply and Stage 8 dispatches it.
 """
 
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from app.integrations.providers import (
     LLMProviderId,
     OperatorProviderId,
     ProviderCategory,
+    WebsiteProviderId,
 )
 from app.integrations.secrets import ProviderSecrets
 from app.llm import LLMTransport
@@ -45,6 +47,7 @@ IMPLEMENTED: frozenset[tuple[ProviderCategory, str]] = frozenset({
     (ProviderCategory.LLM, LLMProviderId.GEMINI.value),
     (ProviderCategory.EMBEDDINGS, EmbeddingsProviderId.OPENAI.value),
     (ProviderCategory.EMBEDDINGS, EmbeddingsProviderId.GEMINI.value),
+    (ProviderCategory.WEBSITE, WebsiteProviderId.HTTP.value),
 })
 
 
@@ -66,12 +69,15 @@ class ProviderConnectors:
     """Seam beneath the adapters (tests): ``gmail_api(GmailAuth, timeout_seconds)`` returns
     a ``GmailApi``; ``telegram_api(token, timeout_seconds)`` a ``TelegramApi``;
     ``llm_session()`` the HTTP session the LLM adapter posts through; ``embeddings_session()``
-    the one the embeddings adapter posts through. None means the real client."""
+    the one the embeddings adapter posts through; ``website_session()`` the one callbacks go
+    through and ``website_resolver`` the hostname lookup in front of it. None means the real one."""
 
     gmail_api: Any = None
     telegram_api: Any = None
     llm_session: Any = None
     embeddings_session: Any = None
+    website_session: Any = None
+    website_resolver: Any = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +88,7 @@ class ProviderAdapters:
     operator_channel: Any = None  # TelegramAdapters (api, bot identity, authenticator)
     llm_transport: LLMTransport | None = None
     embeddings_transport: EmbeddingTransport | None = None
+    website_transport: EmailTransport | None = None
     authenticator: OperatorAuthenticator | None = None
     # Selected providers whose adapter does not exist yet: (category, provider id).
     not_implemented: tuple[tuple[ProviderCategory, str], ...] = ()
@@ -95,6 +102,7 @@ def selected(config: IntegrationConfig) -> tuple[tuple[ProviderCategory, str], .
         (ProviderCategory.OPERATOR_CHANNEL, config.operator.provider.value),
         (ProviderCategory.KNOWLEDGE, config.knowledge.provider.value),
         (ProviderCategory.EMBEDDINGS, config.embeddings.provider.value),
+        (ProviderCategory.WEBSITE, config.website.provider.value),
     )
 
 
@@ -127,8 +135,14 @@ def build_provider_adapters(config: IntegrationConfig, secrets: ProviderSecrets,
             raise ProviderUnavailableError(ProviderCategory.OPERATOR_CHANNEL, exc.code.value) from None
     llm = build_llm_adapter(config, secrets, connectors)
     embeddings = build_embeddings_adapter(config, secrets, connectors)
+    website = None
+    if config.website.provider is WebsiteProviderId.HTTP:
+        from app.integrations.website.provider import build_website_transport
+
+        website = build_website_transport(config.website, secrets.website, connectors.website_session,
+                                          connectors.website_resolver)
     return ProviderAdapters(**email, operator_channel=channel, llm_transport=llm, embeddings_transport=embeddings,
-                            not_implemented=missing)
+                            website_transport=website, not_implemented=missing)
 
 
 def build_llm_adapter(config: IntegrationConfig, secrets: ProviderSecrets,

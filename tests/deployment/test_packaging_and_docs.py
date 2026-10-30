@@ -93,7 +93,7 @@ def test_ci_runs_the_suite_on_the_image_python_without_secrets() -> None:
 def test_runtime_requirements_are_unchanged() -> None:
     lines = [line.strip() for line in text("requirements.txt").splitlines() if line.strip() and not line.startswith("#")]
     assert lines == ["pydantic>=2,<3", "tzdata>=2024.1", "PyYAML>=6,<7", "google-auth[requests]>=2.40,<3",
-                     "google-auth-oauthlib>=1.2,<2", "requests>=2.31,<3"]
+                     "google-auth-oauthlib>=1.2,<2", "requests>=2.31,<3", "fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 
 
 # ---- service-tick ----------------------------------------------------------------------------------------------

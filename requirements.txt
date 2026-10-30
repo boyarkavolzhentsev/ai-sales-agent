@@ -15,3 +15,7 @@ google-auth-oauthlib>=1.2,<2
 # same HTTP stack (already installed by google-auth[requests]); declared because it is now
 # imported directly. No bot framework, no event loop.
 requests>=2.31,<3
+# Website channel (Stage 21): the one long-running process, the HTTP API. Nothing else in the
+# runtime imports these; the one-shot commands never load them.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1

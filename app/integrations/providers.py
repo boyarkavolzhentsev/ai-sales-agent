@@ -2,7 +2,8 @@
 
 Only providers the existing contracts can host are listed: the email transport and
 reconciler (Stage 8), the LLM transport (Stage 5), the operator authenticator (Stage 7),
-the local knowledge index (Stage 4), the embeddings transport (Stage 19). Selecting a provider is configuration; whether an
+the local knowledge index (Stage 4), the embeddings transport (Stage 19), the website channel
+(Stage 21: an optional second communication channel). Selecting a provider is configuration; whether an
 implementation exists is a separate fact (see ``app.integrations.registry``).
 """
 
@@ -15,6 +16,7 @@ class ProviderCategory(StrEnum):
     OPERATOR_CHANNEL = "OPERATOR_CHANNEL"
     KNOWLEDGE = "KNOWLEDGE"
     EMBEDDINGS = "EMBEDDINGS"
+    WEBSITE = "WEBSITE"
 
 
 class EmailProviderId(StrEnum):
@@ -39,6 +41,14 @@ class KnowledgeProviderId(StrEnum):
     knowledge store that exists. An external store is a future addition."""
 
     LOCAL = "LOCAL"
+
+
+class WebsiteProviderId(StrEnum):
+    """HTTP: the signed HTTP API plus callback (or polling) delivery. NONE: no website channel;
+    a Gmail-only deployment needs nothing here."""
+
+    NONE = "NONE"
+    HTTP = "HTTP"
 
 
 class EmbeddingsProviderId(StrEnum):

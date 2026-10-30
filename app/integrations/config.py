@@ -19,6 +19,7 @@ from app.integrations.providers import (
     KnowledgeProviderId,
     LLMProviderId,
     OperatorProviderId,
+    WebsiteProviderId,
 )
 
 FINGERPRINT_PREFIX = "cfg-"
@@ -84,6 +85,28 @@ class EmbeddingsProviderConfig(CoreModel):
     min_similarity: Annotated[float, Field(gt=0.0, lt=1.0)] = 0.30
 
 
+class WebsiteProviderConfig(CoreModel):
+    provider: WebsiteProviderId = WebsiteProviderId.NONE
+    # Where approved replies are delivered; None means the website polls for them.
+    callback_url: NonEmptyStr | None = None
+    # Explicit opt-in to a callback on a private or loopback address (never in production
+    # without HTTPS). Off by default: see app.integrations.website.urls.
+    allow_internal_callback: bool = False
+    # Bound of every callback request.
+    timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 10
+    # Browser origins for CORS. Empty (the default): no cross-origin browser access at all.
+    allowed_origins: tuple[NonEmptyStr, ...] = ()
+
+    @property
+    def endpoint(self) -> str | None:
+        """Our side of a website conversation (what ``mailbox`` is for email)."""
+        return None if self.provider is WebsiteProviderId.NONE else f"website:{self.provider.value.lower()}"
+
+    @property
+    def slug(self) -> str:
+        return self.provider.value.lower()
+
+
 class IntegrationConfig(CoreModel):
     """Every provider selection and its non-secret settings for one deployment."""
 
@@ -92,6 +115,7 @@ class IntegrationConfig(CoreModel):
     operator: OperatorChannelConfig = OperatorChannelConfig()
     knowledge: KnowledgeProviderConfig = KnowledgeProviderConfig()
     embeddings: EmbeddingsProviderConfig = EmbeddingsProviderConfig()
+    website: WebsiteProviderConfig = WebsiteProviderConfig()
 
     def fingerprint(self) -> str:
         """Identifies the deployment's provider configuration. Built from non-secret

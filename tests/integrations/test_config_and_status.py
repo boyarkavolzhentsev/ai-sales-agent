@@ -34,7 +34,7 @@ def status_of(values: dict[str, str | None], mailboxes: tuple[str, ...] = (MAILB
 def test_no_provider_selected_is_valid_and_needs_nothing() -> None:
     status = status_of({})
     assert status.valid and [p.state for p in status.providers] == [S.DISABLED, S.DISABLED, S.DISABLED, S.CONFIGURED,
-                                                                      S.DISABLED]
+                                                                      S.DISABLED, S.DISABLED]
     assert status.of(P.KNOWLEDGE).capability_available  # the existing local index
     assert not status.production_ready and status.production_blockers == (
         "EMAIL:DISABLED", "LLM:DISABLED", "OPERATOR_CHANNEL:DISABLED", "EMBEDDINGS:DISABLED")

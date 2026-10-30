@@ -3,18 +3,18 @@
 [![CI](https://github.com/boyarkavolzhentsev/ai-sales-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/boyarkavolzhentsev/ai-sales-agent/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![Status](https://img.shields.io/badge/release-CODE_READY-2ea44f)
-![Tests](https://img.shields.io/badge/tests-2750%20passed-2ea44f)
+![Tests](https://img.shields.io/badge/tests-3078%20passed-2ea44f)
 ![Architecture](https://img.shields.io/badge/architecture-human--in--the--loop-blueviolet)
 
-A production-oriented, human-in-the-loop AI sales agent for inbound and outbound email workflows.
+A production-oriented, human-in-the-loop AI sales agent for inbound and outbound email workflows, with an optional website channel.
 
-It combines **Gmail**, **semantic RAG over approved company knowledge**, **OpenAI / Anthropic / Gemini**, **embeddings**, and **Telegram operator approval** while keeping deterministic business rules outside the model.
+It combines **Gmail**, a signed **website API**, **semantic RAG over approved company knowledge**, **OpenAI / Anthropic / Gemini**, **embeddings**, and **Telegram operator approval** while keeping deterministic business rules outside the model.
 
 > **Release status:** `CODE_READY`. The complete fake-provider production pipeline is validated. Real-provider live E2E verification is still pending.
 
 ## What it does
 
-- Processes inbound sales email
+- Processes inbound sales email and website messages through one pipeline
 - Classifies intent and sales context
 - Retrieves approved company knowledge with semantic RAG
 - Generates grounded sales replies
@@ -22,7 +22,7 @@ It combines **Gmail**, **semantic RAG over approved company knowledge**, **OpenA
 - Manages leads, opportunities, follow-ups and campaigns
 - Escalates unsupported or low-confidence requests
 - Sends actions to Telegram for human approval
-- Dispatches approved email through Gmail
+- Dispatches approved email through Gmail, and approved website replies through a signed callback or polling
 - Recovers safely from restarts and ambiguous provider outcomes
 
 ## End-to-end workflow
@@ -30,7 +30,9 @@ It combines **Gmail**, **semantic RAG over approved company knowledge**, **OpenA
 ```mermaid
 flowchart LR
     A[Customer email] --> B[Gmail]
+    W[Website message] --> X[Website API + durable inbox]
     B --> C[Inbound pipeline]
+    X --> C
     C --> D[Semantic RAG]
     D --> E[LLM]
     E --> F[Deterministic validation]
@@ -40,6 +42,7 @@ flowchart LR
     I -- No --> J[Reject / edit / escalate]
     I -- Yes --> K[Dispatch policy]
     K --> L[Gmail send]
+    K --> Y[Website callback / polling]
 
     D -->|Insufficient evidence| J
     E -->|Unsupported output| J
@@ -52,6 +55,7 @@ No LLM call can directly approve, send, mark a lead won/lost, create DNC state, 
 | Capability | Providers |
 |---|---|
 | Email | Gmail |
+| Website | HTTP API / webhook (optional) |
 | Operator | Telegram |
 | LLM | OpenAI, Anthropic, Gemini |
 | Embeddings | OpenAI, Gemini |
@@ -122,7 +126,7 @@ See [docs/deployment.md](docs/deployment.md) for the full production runbook.
 ## Test status
 
 ```text
-2750 passed
+3078 passed
 3 skipped
 ```
 
@@ -158,6 +162,7 @@ docs/
 - [Architecture overview](docs/architecture.md)
 - [Deployment runbook](docs/deployment.md)
 - [Provider integrations](docs/integrations.md)
+- [Website integration](docs/website-integration.md)
 - [Knowledge base format](knowledge_base/README.md)
 - [Security guidance](SECURITY.md)
 

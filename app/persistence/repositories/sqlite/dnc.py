@@ -2,13 +2,15 @@ from datetime import datetime
 
 from app.core.enums import DNCScope
 from app.core.models import DoNotContactEntry
-from app.core.validation import normalize_domain, normalize_email
+from app.core.validation import normalize_domain, normalize_email, normalize_website_visitor
 from app.persistence.repositories.sqlite._rows import load, load_all
 from app.persistence.serialization import model_to_json, optional_utc_text, to_utc_text
 from app.persistence.transaction import Transaction
 
 
 def _normalize(scope: DNCScope, value: str) -> str:
+    if scope is DNCScope.WEBSITE_VISITOR:
+        return normalize_website_visitor(value)
     return normalize_email(value) if scope is DNCScope.EMAIL else normalize_domain(value)
 
 

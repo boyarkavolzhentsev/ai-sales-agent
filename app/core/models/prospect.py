@@ -8,6 +8,7 @@ from app.core.models.types import (
     CountryCode,
     DomainName,
     EmailAddress,
+    WebsiteVisitorIdentity,
     EntityId,
     LocaleTag,
     NonEmptyStr,
@@ -44,7 +45,9 @@ class ProspectCompany(CoreModel):
 
 
 class ProspectContact(CoreModel):
-    """One business email address at a prospect company.
+    """One person we can talk to: a business email address at a prospect company or, for an
+    anonymous website visitor, the visitor's identity. Exactly one of the two: an email is
+    never invented for a visitor, and the identities are never merged by similarity.
 
     The email and its provenance (source, source_ref, collected_at) are authoritative.
     Contactability is never cached here; it is always checked against the DNC registry.
@@ -53,7 +56,8 @@ class ProspectContact(CoreModel):
     contact_id: EntityId
     # None when the company cannot be resolved deterministically (never invented).
     company_id: EntityId | None = None
-    email: EmailAddress
+    email: EmailAddress | None = None
+    website_identity: WebsiteVisitorIdentity | None = None
     name: NonEmptyStr | None = None
     role_title: NonEmptyStr | None = None
     department: ContactDepartment
@@ -73,4 +77,13 @@ class ProspectContact(CoreModel):
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
         ensure_not_before(self.updated_at, self.created_at, "updated_at", "created_at")
+        if (self.email is None) == (self.website_identity is None):
+            raise ValueError("a contact has exactly one of email and website_identity")
         return self
+
+    @property
+    def identity(self) -> str:
+        """The stable participant identity: what threads, messages and DNC refer to."""
+        identity = self.email or self.website_identity
+        assert identity is not None  # enforced by _check_consistency
+        return identity

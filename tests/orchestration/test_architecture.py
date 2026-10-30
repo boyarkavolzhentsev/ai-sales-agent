@@ -83,11 +83,12 @@ def test_no_schema_migration_and_no_new_dependency() -> None:
     # Stage 14 added no migration (v9 stayed v9); v10 belongs to Stage 16's mailbox sync.
     assert MIGRATIONS[8].name == "commercial_decisioning"
     assert [m.name for m in MIGRATIONS[9:]] == ["email_provider_sync", "operator_channel_sync",
-                                                 "ai_enrichment_jobs", "knowledge_embeddings"]  # Stages 16-19
-    assert latest_version() == len(MIGRATIONS) == 13
+                                                 "ai_enrichment_jobs", "knowledge_embeddings", "website_channel"]  # Stages 16-19, 21
+    assert latest_version() == len(MIGRATIONS) == 14
     lines = [line.strip() for line in (APP.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert [line.split(">")[0].split("<")[0].split("=")[0] for line in lines if line and not line.startswith("#")] == [
-        "pydantic", "tzdata", "PyYAML", "google-auth[requests]", "google-auth-oauthlib", "requests"]  # Stages 16-17: Gmail OAuth, Telegram HTTPS
+        "pydantic", "tzdata", "PyYAML", "google-auth[requests]", "google-auth-oauthlib", "requests",  # Stages 16-17
+        "fastapi", "uvicorn"]  # Stage 21: the website API
 
 
 def test_importing_the_orchestration_layer_has_no_side_effects() -> None:

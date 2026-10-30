@@ -10,6 +10,7 @@ import pytest
 from app.core.enums import OpportunityStatus, QualificationStatus
 from app.core.models import Opportunity
 from app.persistence import AlreadyExistsError, Database, FrozenClock, IntegrityError
+from tests.compat import allow_current_contact_writes
 from app.persistence.migrations import MIGRATIONS, apply_migrations, current_version, latest_version
 from app.pipeline import PipelineConfig, PipelineService, SalesRecommendation
 from app.pipeline.fake import FakeSalesAdvisor
@@ -38,6 +39,7 @@ def test_a_v7_database_upgrades_intact_and_nothing_is_backfilled(tmp_path: Path)
     raw.execute("PRAGMA foreign_keys = ON")
     try:
         assert apply_migrations(raw, FrozenClock(NOW), MIGRATIONS[:7]) == 7
+        allow_current_contact_writes(raw)
     finally:
         raw.close()
     with Database(path) as db:

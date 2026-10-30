@@ -17,8 +17,8 @@ from typing import Annotated
 from pydantic import Field
 
 from app.core.enums import (
+    Channel,
     ConversationStatus,
-    DNCScope,
     EscalationStatus,
     LeadStage,
     LeadStatus,
@@ -30,7 +30,7 @@ from app.conversation.cancellation import UNDISPATCHED_STATUSES
 from app.llm import SenderIdentity
 from app.persistence import UNRESOLVED_ATTEMPT_STATES, UnitOfWork
 from app.policy import KillSwitchState, LimitPolicy, SendingWindow
-from app.policy.suppression import evaluate_suppression
+from app.policy.suppression import entries_for, evaluate_suppression
 
 S = ConversationStatus
 
@@ -73,6 +73,8 @@ class FollowUpBlock(StrEnum):
     STALE_ANCHOR = "STALE_ANCHOR"
     CONVERSATION_CHANGED = "CONVERSATION_CHANGED"
     CLAIM_CHECK_FAILED = "CLAIM_CHECK_FAILED"
+    # Follow-ups are proactive: a website conversation cannot receive them (no push delivery).
+    CHANNEL_NOT_SUPPORTED = "CHANNEL_NOT_SUPPORTED"
 
 
 # Codes meaning "newer activity made this follow-up stale" (SUPERSEDED rather than BLOCKED).
@@ -92,6 +94,7 @@ class FollowUpFacts:
     conflict_outbound_ids: frozenset[str]
     anchor: OutboundMessage | None
     open_job: FollowUpJob | None
+    channel: Channel = Channel.EMAIL
 
 
 def load_facts(uow: UnitOfWork, conversation: Conversation) -> FollowUpFacts:
@@ -100,9 +103,7 @@ def load_facts(uow: UnitOfWork, conversation: Conversation) -> FollowUpFacts:
     company = uow.companies.get(contact.company_id) if contact is not None and contact.company_id else None
     entries: list[DoNotContactEntry] = []
     if contact is not None:
-        entries += uow.dnc.list_for_value(DNCScope.EMAIL, contact.email)
-        for domain in sorted({contact.email.split("@", 1)[1], *([company.domain] if company else [])}):
-            entries += uow.dnc.list_for_value(DNCScope.DOMAIN, domain)
+        entries += entries_for(uow.dnc, contact.identity, company.domain if company else None)
     escalations = [e for e in uow.escalations.list_by_lead(conversation.lead_id)
                    if e.status in (EscalationStatus.OPEN, EscalationStatus.ACKNOWLEDGED)]
     # Every message to this contact, across all its leads: the one-outstanding-message rule
@@ -120,11 +121,13 @@ def load_facts(uow: UnitOfWork, conversation: Conversation) -> FollowUpFacts:
         if message.status is OutboundStatus.SENDING:
             unresolved.add(message.outbound_id)
     anchor = uow.outbound.get(conversation.last_outbound_id) if conversation.last_outbound_id else None
+    thread = uow.threads.get(conversation.thread_id)
     return FollowUpFacts(
         conversation=conversation, lead=lead, contact=contact, company_domain=company.domain if company else None,
         dnc_entries=tuple(entries), open_escalations=len(escalations), lead_messages=messages,
         unresolved_outbound_ids=frozenset(unresolved), conflict_outbound_ids=frozenset(conflicts), anchor=anchor,
         open_job=uow.follow_up_jobs.get_open_for_conversation(conversation.conversation_id),
+        channel=thread.channel if thread is not None else Channel.EMAIL,
     )
 
 
@@ -143,6 +146,8 @@ def common_blockers(facts: FollowUpFacts, now: datetime, *, own_outbound_id: str
     """Checks shared by scheduling, execution and follow-up dispatch."""
     conversation, lead = facts.conversation, facts.lead
     codes: list[str] = []
+    if facts.channel is not Channel.EMAIL:
+        codes.append(FollowUpBlock.CHANNEL_NOT_SUPPORTED)
     if conversation.status is S.PAUSED:
         codes.append(FollowUpBlock.CONVERSATION_PAUSED)
     elif conversation.status is S.DO_NOT_CONTACT:
@@ -151,7 +156,7 @@ def common_blockers(facts: FollowUpFacts, now: datetime, *, own_outbound_id: str
         codes.append(FollowUpBlock.CONVERSATION_CLOSED)
     if not conversation.association_certain:
         codes.append(FollowUpBlock.ASSOCIATION_UNCERTAIN)
-    if facts.contact is not None and evaluate_suppression(facts.contact.email, facts.company_domain, facts.dnc_entries, now):
+    if facts.contact is not None and evaluate_suppression(facts.contact.identity, facts.company_domain, facts.dnc_entries, now):
         codes.append(FollowUpBlock.DO_NOT_CONTACT)
     if lead is None or lead.stage is LeadStage.CLOSED:
         codes.append(FollowUpBlock.LEAD_CLOSED)

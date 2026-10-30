@@ -11,7 +11,8 @@ Readiness, not liveness, and not connectivity. Safe by construction:
 Levels (all must hold for ``ready``):
 - ``config_ready``: the ``SALES_AGENT_*`` configuration loads (and, in PRODUCTION mode, every
   production-required provider is CONFIGURED: email, LLM, operator channel, knowledge,
-  embeddings);
+  embeddings). The website channel is optional: not required, but when selected its secrets
+  and callback URL must be valid, or the configuration does not load;
 - ``database_ready``: the database file exists (``init`` has run), it and its directory are
   writable by this process, and its schema is the current one;
 - ``knowledge_index_ready``: approved, usable knowledge exists, and with an embeddings
@@ -140,6 +141,7 @@ def _inspect(config: RuntimeConfig, now: datetime) -> tuple[KnowledgeIndexReadin
             index = KnowledgeIndexReadiness(method="SEMANTIC", eligible_chunks=len(chunks), indexed_chunks=indexed,
                                             ready=bool(chunks) and indexed == len(chunks))
         jobs = uow.enrichment_jobs.counts()
+        website = uow.website.counts()
         notifications = uow.operator_channel.notification_counts()
         mailbox = config.integrations.email.address
         sync = uow.mailbox_sync.get_state("gmail", mailbox) if mailbox else None
@@ -153,13 +155,18 @@ def _inspect(config: RuntimeConfig, now: datetime) -> tuple[KnowledgeIndexReadin
             "operator_notifications_failed": notifications.get("FAILED", 0),
             "mailbox_recovery_required": int(sync is not None and sync.status.value == "RECOVERY_REQUIRED"),
             "embedding_claims": uow.knowledge_embeddings.count_claims(),
+            "website_messages_waiting": sum(website.get(s, 0) for s in ("ACCEPTED", "CLAIMED", "RETRY_WAIT")),
+            "website_messages_failed_final": website.get("FAILED_FINAL", 0),
+            "website_deliveries_unknown": sum(1 for a in uow.dispatch_attempts.list_unresolved() if a.channel.value == "WEBSITE"),
         }
     return index, operations
 
 
 def _operational_warnings(operations: Mapping[str, int]) -> list[str]:
     names = {"unresolved_dispatch_attempts": "UNRESOLVED_DISPATCH_ATTEMPTS", "ai_enrichment_failed_final": "AI_ENRICHMENT_FAILED_FINAL",
-             "operator_notifications_unknown": "OPERATOR_NOTIFICATIONS_UNKNOWN", "mailbox_recovery_required": "MAILBOX_RECOVERY_REQUIRED"}
+             "operator_notifications_unknown": "OPERATOR_NOTIFICATIONS_UNKNOWN", "mailbox_recovery_required": "MAILBOX_RECOVERY_REQUIRED",
+             "website_messages_failed_final": "WEBSITE_MESSAGES_FAILED_FINAL",
+             "website_deliveries_unknown": "WEBSITE_DELIVERIES_UNKNOWN"}
     return [f"{code}:{operations[key]}" for key, code in names.items() if operations.get(key)]
 
 

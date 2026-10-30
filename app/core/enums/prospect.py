@@ -14,6 +14,7 @@ class ContactDepartment(StrEnum):
 class ContactType(StrEnum):
     ROLE_ADDRESS = "ROLE_ADDRESS"
     NAMED_BUSINESS = "NAMED_BUSINESS"
+    WEBSITE_VISITOR = "WEBSITE_VISITOR"
 
 
 class ContactSource(StrEnum):

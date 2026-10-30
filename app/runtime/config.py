@@ -67,6 +67,15 @@ class WorkerSettings(CoreModel):
     batch_limit: Annotated[int, Field(ge=1, le=500)] = 25
 
 
+class WebSettings(CoreModel):
+    """The website HTTP process. Not a provider setting: it has safe defaults and an image can
+    set them for every deployment. API docs are off unless asked for, in production too."""
+
+    host: NonEmptyStr = "127.0.0.1"
+    port: Annotated[int, Field(ge=1, le=65535)] = 8080
+    docs_enabled: bool = False
+
+
 class RuntimeConfig(CoreModel):
     mode: RuntimeMode
     # Logging-safe identity of this application instance.
@@ -84,6 +93,7 @@ class RuntimeConfig(CoreModel):
     follow_up: FollowUpSettings = FollowUpSettings()
     campaign: CampaignSettings = CampaignSettings()
     worker: WorkerSettings = WorkerSettings()
+    web: WebSettings = WebSettings()
     integrations: IntegrationConfig = IntegrationConfig()
     secrets: ProviderSecrets = ProviderSecrets()
     pipeline: PipelineConfig = PipelineConfig()
@@ -107,8 +117,9 @@ class RuntimeConfig(CoreModel):
 
     def dispatch_config(self) -> DispatchConfig:
         return DispatchConfig(
-            sender_mailboxes=self.mailboxes, sender=self.sender, limits=self.limits, window=self.window,
-            kill_switch=self.kill_switch, permit_ttl=self.dispatch.permit_ttl, max_attempts=self.dispatch.max_attempts,
+            sender_mailboxes=self.mailboxes, website_endpoint=self.integrations.website.endpoint, sender=self.sender,
+            limits=self.limits, window=self.window, kill_switch=self.kill_switch, permit_ttl=self.dispatch.permit_ttl,
+            max_attempts=self.dispatch.max_attempts,
         )
 
     def follow_up_config(self) -> FollowUpConfig:

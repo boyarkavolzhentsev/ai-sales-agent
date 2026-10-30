@@ -30,8 +30,12 @@
                     then embed approved chunks missing a current vector and delete stale
                     vectors (if an embeddings provider is configured). Prints counts only.
                     BILLABLE when chunks need embedding
-  service-tick      one bounded operating cycle: email-sync, ai-recovery-tick, operator-sync,
-                    then tick (the same passes as those commands, in one process)
+  website-sync      one bounded pass over website messages the HTTP process accepted (Stage 6)
+  web               the long-running website HTTP process (one worker): authenticates, validates,
+                    stores and answers 202. Needs WEBSITE_PROVIDER and an initialized database.
+                    Contacts no provider; business work stays in service-tick
+  service-tick      one bounded operating cycle: email-sync, website-sync, ai-recovery-tick,
+                    operator-sync, then tick (the same passes as those commands, in one process)
                     [--dispatch-approved: the tick also dispatches approved messages]
   deployment-check  read-only readiness: configuration (production-required providers),
                     database (exists, writable, schema current), knowledge index (approved
@@ -42,7 +46,8 @@
   embeddings-check  BILLABLE, explicit: embeds the fixed text "deployment-check" once and
                     validates the vector. No database; nothing is stored
 
-Every command runs once and exits; there is no loop or daemon. Configuration comes from
+Every command except ``web`` runs once and exits; ``web`` serves HTTP and runs no business loop.
+Configuration comes from
 ``SALES_AGENT_*`` environment variables. Output is JSON with IDs, counts and codes only;
 the configuration and any secret are never printed. The CLI uses the offline adapters:
 without a configured provider, dispatch and reconciliation report SKIPPED rather than
@@ -101,7 +106,7 @@ def main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
 
 def _main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.runtime", description="AI sales agent one-shot runtime commands")
-    parser.add_argument("command", choices=("init", "health", "provider-status", "gmail-auth", "email-sync", "operator-sync", "ai-recovery-tick",
+    parser.add_argument("command", choices=("init", "health", "provider-status", "gmail-auth", "email-sync", "operator-sync", "website-sync", "web", "ai-recovery-tick",
                                             "knowledge-index", "service-tick", "deployment-check", "llm-check",
                                             "embeddings-check", *TICKS, *EXECUTION))
     parser.add_argument("--recover", action="store_true", help="email-sync only: re-establish an expired cursor")
@@ -142,6 +147,8 @@ def _main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
     if args.command == "execution-plan" and not args.lead_id:
         _emit(out, {"error": "LEAD_ID_REQUIRED"})
         return INVALID_CONFIG
+    if args.command == "web":
+        return _web(config, out)
     if args.command != "init" and (config.database_path == MEMORY or not Path(config.database_path).is_file()):
         # Only ``init`` may create a database: a mistyped path must not silently start empty.
         _emit(out, {"error": "DATABASE_MISSING", "hint": "run 'init' first"})
@@ -175,6 +182,10 @@ def _main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
             result = runtime.operator_sync()
             _emit(out, result.model_dump(mode="json"))
             return PHASE_ERRORS if result.status.value == "ERROR" else OK
+        if args.command == "website-sync":
+            processed = runtime.website_sync()
+            _emit(out, processed.model_dump(mode="json"))
+            return PHASE_ERRORS if processed.status is PhaseStatus.ERROR else OK
         if args.command == "email-sync":
             synced = runtime.email_sync(recover=args.recover)
             _emit(out, synced.model_dump(mode="json"))
@@ -211,6 +222,29 @@ def _execution(runtime: SalesAgentRuntime, args: argparse.Namespace, out: TextIO
     result: ExecutionPassResult = runtime.execution_pass(dispatch_approved=args.dispatch_approved)
     _emit(out, result.model_dump(mode="json"))
     return PHASE_ERRORS if result.count(ExecutionOutcome.ERROR) else OK
+
+
+def _web(config: RuntimeConfig, out: TextIO) -> int:
+    """Serves until stopped. No runtime is started here: building it would contact Gmail and
+    Telegram, and this process must come up with no provider at all."""
+    if config.integrations.website.endpoint is None:
+        _emit(out, {"error": "WEBSITE_NOT_CONFIGURED"})
+        return INVALID_CONFIG
+    if config.database_path == MEMORY or not Path(config.database_path).is_file():
+        _emit(out, {"error": "DATABASE_MISSING", "hint": "run 'init' first"})
+        return UNHEALTHY
+    connection = sqlite3.connect(f"{Path(config.database_path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        version = current_version(connection)
+    finally:
+        connection.close()
+    if version != latest_version():
+        _emit(out, {"error": "SCHEMA_NOT_CURRENT", "hint": "run 'init' first"})
+        return UNHEALTHY
+    from app.web.server import serve  # the web stack loads only for this command
+
+    serve(config)
+    return OK
 
 
 def _gmail_auth(config: RuntimeConfig, out: TextIO) -> int:

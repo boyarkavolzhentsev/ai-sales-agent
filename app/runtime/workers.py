@@ -15,8 +15,10 @@ from collections.abc import Callable, Iterable
 from app.campaign import ExecutionOutcome as CampaignOutcome
 from app.conversation import ExecutionOutcome as FollowUpOutcome
 from app.conversation import ScheduleOutcome
-from app.core.enums import CampaignStatus, ConversationStatus, OutboundStatus
+from app.core.enums import CampaignStatus, Channel, OutboundStatus
 from app.dispatch import DispatchOutcome, DispatchRequest
+from app.inbound import IdempotencyCollisionError, InboundEnvelope, InboundResult
+from app.integrations.website.inbox import WebsiteClaim, WebsiteInbox
 from app.operator.review import REVIEWABLE_KINDS
 from app.persistence import Database
 from app.runtime.container import Services
@@ -39,12 +41,14 @@ def _status(errors: list[ItemError]) -> PhaseStatus:
 
 def reconcile_pass(services: Services, *, correlation_id: str, limit: int, available: bool) -> ReconciliationResult:
     """Stage 8 reconciliation of unresolved attempts. NOT_FOUND and inconclusive lookups keep
-    an attempt unresolved; nothing is ever resubmitted here."""
+    an attempt unresolved; nothing is ever resubmitted here. Only attempts a lookup can resolve
+    take a place in this bounded pass: a website attempt can never be looked up, and the oldest
+    ones would otherwise fill it for good and stop email reconciliation."""
     dispatch = services.dispatch
     if not available or dispatch is None:
         return ReconciliationResult(status=PhaseStatus.SKIPPED, reason="RECONCILER_NOT_CONFIGURED")
     try:
-        pending = dispatch.list_unresolved()[:limit]
+        pending = [a for a in dispatch.list_unresolved() if a.channel is Channel.EMAIL][:limit]
     except Exception as exc:  # noqa: BLE001
         return ReconciliationResult(status=PhaseStatus.ERROR, errors=(ItemError(subject="phase", error_type=type(exc).__name__),))
     errors: list[ItemError] = []
@@ -86,7 +90,7 @@ def follow_up_pass(services: Services, db: Database, *, worker_id: str, correlat
     eligibility), claim due jobs, and execute them into reviewable drafts."""
     try:
         with db.transaction() as uow:
-            waiting = [c.conversation_id for c in uow.conversations.list_by_status(ConversationStatus.WAITING_FOR_REPLY, limit)]
+            waiting = [c.conversation_id for c in uow.conversations.list_waiting_on_email(limit)]
     except Exception as exc:  # noqa: BLE001
         return WorkResult(status=PhaseStatus.ERROR, errors=(ItemError(subject="phase", error_type=type(exc).__name__),))
     errors: list[ItemError] = []
@@ -113,6 +117,7 @@ def dispatch_pass(services: Services, db: Database, *, correlation_id: str, limi
         with db.transaction() as uow:
             approved = [m.outbound_id for m in uow.outbound.list_by_status(OutboundStatus.OPERATOR_APPROVED)
                         if m.kind in REVIEWABLE_KINDS][:limit]
+        approved += dispatch.retryable_website_replies(limit - len(approved))
     except Exception as exc:  # noqa: BLE001
         return DispatchPhaseResult(status=PhaseStatus.ERROR, errors=(ItemError(subject="phase", error_type=type(exc).__name__),))
     errors: list[ItemError] = []
@@ -124,6 +129,33 @@ def dispatch_pass(services: Services, db: Database, *, correlation_id: str, limi
         not_accepted=outcomes.count(DispatchOutcome.NOT_ACCEPTED), unknown=outcomes.count(DispatchOutcome.UNKNOWN),
         blocked=outcomes.count(DispatchOutcome.BLOCKED), errors=tuple(errors),
     )
+
+
+def website_inbound_pass(inbox: WebsiteInbox, handler: Callable[[InboundEnvelope, str], InboundResult], *,
+                         worker_id: str, limit: int) -> WorkResult:
+    """Stage 21: messages the HTTP process accepted go through the same path as mail. A failure
+    is retried by a later pass within the inbox's bound; a message whose content contradicts what
+    Stage 6 already stored can never succeed, so it stops at once. Each message keeps the
+    correlation id of the request that delivered it."""
+    try:
+        claims = inbox.claim_due(worker_id, limit=limit)
+    except Exception as exc:  # noqa: BLE001
+        return WorkResult(status=PhaseStatus.ERROR, errors=(ItemError(subject="phase", error_type=type(exc).__name__),))
+    errors: list[ItemError] = []
+
+    def run(claim: WebsiteClaim) -> None:
+        try:
+            result = handler(inbox.envelope(claim.message), claim.message.correlation_id)
+        except IdempotencyCollisionError:
+            inbox.settle_rejected(claim, "IDEMPOTENCY_COLLISION")
+            raise
+        except Exception as exc:  # noqa: BLE001 - recorded by type, retried later
+            inbox.settle_failed(claim, type(exc).__name__)
+            raise
+        inbox.settle_processed(claim, result.message_id)
+
+    done = _each(claims, lambda c: c.message.message_key, run, errors)
+    return WorkResult(status=_status(errors), claimed=len(claims), drafted=len(done), errors=tuple(errors))
 
 
 def _claims[C](claim: Callable[[], tuple[C, ...]], errors: list[ItemError]) -> tuple[C, ...]:

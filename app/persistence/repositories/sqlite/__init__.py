@@ -43,8 +43,10 @@ from app.persistence.repositories.sqlite.quota_reservations import (
     SqliteQuotaReservationRepository,
 )
 from app.persistence.repositories.sqlite.threads import SqliteEmailThreadRepository
+from app.persistence.repositories.sqlite.website import SqliteWebsiteRepository
 
 __all__ = [
+    "SqliteWebsiteRepository",
     "SqliteCommercialSignalRepository",
     "SqliteCommercialTermRepository",
     "SqliteObjectionRepository",

@@ -2,11 +2,11 @@
 
 from datetime import datetime
 
-from app.core.enums import DNCScope, LeadStage
+from app.core.enums import LeadStage
 from app.core.models import Lead
 from app.persistence import UnitOfWork
 from app.pipeline.errors import PipelineCode, PipelineError, PipelineNotFoundError
-from app.policy.suppression import evaluate_suppression
+from app.policy.suppression import entries_for, evaluate_suppression
 
 
 def load_lead(uow: UnitOfWork, lead_id: str, expected_version: int | None = None) -> Lead:
@@ -30,11 +30,7 @@ def is_suppressed(uow: UnitOfWork, lead: Lead, now: datetime) -> bool:
         return False
     company = uow.companies.get(lead.company_id) if lead.company_id else None
     domain = company.domain if company else None
-    entries = [*uow.dnc.list_for_value(DNCScope.EMAIL, contact.email),
-               *uow.dnc.list_for_value(DNCScope.DOMAIN, contact.email.split("@", 1)[1])]
-    if domain:
-        entries += uow.dnc.list_for_value(DNCScope.DOMAIN, domain)
-    return evaluate_suppression(contact.email, domain, entries, now) is not None
+    return evaluate_suppression(contact.identity, domain, entries_for(uow.dnc, contact.identity, domain), now) is not None
 
 
 def require_not_suppressed(uow: UnitOfWork, lead: Lead, now: datetime) -> None:
