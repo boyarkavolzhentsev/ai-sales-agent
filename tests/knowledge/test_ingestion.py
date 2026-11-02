@@ -42,9 +42,13 @@ def test_ingest_fixture_knowledge_base(db: Database) -> None:
         assert uow.knowledge_index.count_search_rows() == sum(r.chunk_count for r in results)
 
 
-def test_production_knowledge_base_contains_no_sources() -> None:
-    # The real knowledge_base/ holds only guidance until the business adds approved content.
-    assert load_directory(REPO_ROOT / "knowledge_base") == []
+def test_production_knowledge_base_holds_only_the_primeclean_set() -> None:
+    # The real knowledge_base/ holds one company's approved content: PrimeClean ApS, one canonical
+    # (English) set that explicitly serves four conversation languages. Nothing else is in it.
+    loaded = load_directory(REPO_ROOT / "knowledge_base")
+    assert loaded and all(item.source.source_id.startswith("primeclean-") for item in loaded)
+    assert {item.source.locale for item in loaded} == {"en"}
+    assert {item.source.supported_locales for item in loaded} == {("en", "uk", "ru", "da")}
 
 
 def test_reingesting_identical_content_is_a_no_op(fixture_db: Database) -> None:

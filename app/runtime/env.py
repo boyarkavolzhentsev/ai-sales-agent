@@ -26,7 +26,7 @@ from app.integrations import INTEGRATION_VARIABLES, IntegrationStatus, evaluate,
 from app.llm import SenderIdentity
 from app.persistence import MEMORY
 from app.policy import GlobalDailyLimits, KillSwitchState, LimitPolicy, SendingWindow, Weekday
-from app.runtime.config import RuntimeConfig, RuntimeMode, WebSettings, WorkerSettings
+from app.runtime.config import LanguageSettings, RuntimeConfig, RuntimeMode, WebSettings, WorkerSettings
 from app.runtime.errors import ConfigError
 
 PREFIX = "SALES_AGENT_"
@@ -36,7 +36,8 @@ REQUIRED = (
     "MAX_FOLLOW_UPS_PER_CONTACT", "MIN_FOLLOW_UP_INTERVAL_HOURS", "KILL_SWITCH", "OPERATOR_IDS",
 )
 OPTIONAL = ("APP_ID", "CODE_VERSION", "KILL_SWITCH_REASON", "WORKER_ID", "BATCH_LIMIT", "POLICY_VERSION",
-            "WEB_HOST", "WEB_PORT", "WEB_DOCS_ENABLED", *sorted(INTEGRATION_VARIABLES))
+            "WEB_HOST", "WEB_PORT", "WEB_DOCS_ENABLED", "KNOWLEDGE_LOCALE", "CONVERSATION_LOCALES",
+            *sorted(INTEGRATION_VARIABLES))
 _DAYS = {"MON": Weekday.MONDAY, "TUE": Weekday.TUESDAY, "WED": Weekday.WEDNESDAY, "THU": Weekday.THURSDAY,
          "FRI": Weekday.FRIDAY, "SAT": Weekday.SATURDAY, "SUN": Weekday.SUNDAY}
 
@@ -81,15 +82,21 @@ def load_config(environ: Mapping[str, str], *, now: datetime) -> RuntimeConfig:
         port=parser.integer("WEB_PORT", minimum=1) if values.get("WEB_PORT", "").strip() else 8080,
         docs_enabled=parser.boolean("WEB_DOCS_ENABLED") if values.get("WEB_DOCS_ENABLED", "").strip() else False,
     ))
+    knowledge_locale = values.get("KNOWLEDGE_LOCALE", "").strip() or "en"
+    languages = parser.build("languages", lambda: LanguageSettings(
+        knowledge_locale=knowledge_locale,
+        conversation_locales=_items(values.get("CONVERSATION_LOCALES", "")) or (knowledge_locale,),
+    ))
     parsed = parse_integrations(values)
     integrations = evaluate(parsed.config, parsed.secrets, mailboxes=_items(values["MAILBOXES"]),
                             operator_ids=_items(values["OPERATOR_IDS"]), extra=parsed.problems,
                             production=mode is RuntimeMode.PRODUCTION)
     parser.errors += [problem for status in integrations.providers for problem in status.problems]
-    if parser.errors or limits is None or window is None or worker is None or web is None:
+    if parser.errors or limits is None or window is None or worker is None or web is None or languages is None:
         raise ConfigError(tuple(parser.errors))
     fields: dict[str, object] = {
         "mode": mode, "database_path": database_path, "limits": limits, "window": window, "worker": worker, "web": web,
+        "languages": languages, "commercial": {"knowledge_locale": knowledge_locale},
         "sender": {"sender_name": values["SENDER_NAME"].strip(), "company_name": values["COMPANY_NAME"].strip()},
         "mailboxes": _items(values["MAILBOXES"]), "operator_ids": _items(values["OPERATOR_IDS"]),
         "kill_switch": {"enabled": kill_switch_on, "reason": reason, "changed_at": now, "changed_by": "environment"},

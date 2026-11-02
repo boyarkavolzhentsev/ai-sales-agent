@@ -157,6 +157,7 @@ def test_harmless_wording_is_not_a_commitment() -> None:
     assert check("Would you like to book a call? A colleague can discuss discounts.").passed
     assert {code for code, _ in COMMITMENT_PATTERNS} == {
         "GUARANTEE", "LEGALLY_BINDING", "REFUND_PROMISE", "DISCOUNT_PROMISE", "CONTRACT_ACCEPTANCE", "MEETING_CONFIRMED",
+        "ABSOLUTE_PROMISE",  # PrimeClean: the same codes also cover Ukrainian, Russian and Danish wording
     }
 
 

@@ -5,7 +5,7 @@ Approved source material the AI Sales Agent may use to ground its replies.
 **Rule:** only verified, approved information belongs here. If a question cannot be answered
 from this knowledge base, the agent escalates to the operator instead of inventing an answer.
 
-This directory currently contains no company data — only the domain structure and this guide.
+This directory contains the approved knowledge of **PrimeClean ApS** (files named `primeclean-*`).
 All examples below are **fictional** ("Samplewidget Co" does not exist).
 
 ## 1. Knowledge domains
@@ -117,7 +117,8 @@ body: |
 | `external_use` | yes | `EXTERNAL_OK` or `INTERNAL_ONLY`. |
 | `effective_from` | yes | ISO 8601 date-time **with offset**, e.g. `2026-01-10T00:00:00+00:00`. |
 | `review_by` | yes | Same format; must be after `effective_from`. |
-| `locale` | yes | Language tag, e.g. `en`, `en-GB`, `uk`. |
+| `locale` | yes | The language the content is written in, e.g. `en`, `en-GB`, `uk`. |
+| `supported_locales` | no | The complete, explicit list of conversation languages this document may ground, including its own `locale`, e.g. `[en, uk, ru, da]`. No wildcard. Omitted: the content language only. |
 | `tags` | yes | List (may be empty `[]`), no duplicates. |
 | `approved_by`, `approved_at` | for `APPROVED` | Both or neither. Required for `APPROVED`; not allowed on `DRAFT`. `approved_at` may not be in the future. |
 | `supersedes` | no | `source_id` of *another* document this one replaces; it must exist. |
@@ -132,7 +133,7 @@ The agent only uses a document to answer customers when **all** are true:
 1. `approval_status: APPROVED`
 2. `external_use: EXTERNAL_OK`
 3. it is in force: `effective_from ≤ now ≤ review_by`
-4. its `locale` language matches the conversation language
+4. the conversation language is its `locale` or one of its `supported_locales`
 
 Everything else is excluded *before* searching and ranking, and has no influence at all on
 which usable passages are found or how they are ordered. `INTERNAL_ONLY` documents are

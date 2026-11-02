@@ -88,6 +88,10 @@ def assess_sufficiency(llm: StructuredLLM, data: SufficiencyInput, *, correlatio
             [{"evidence_id": e.evidence_id, "domain": e.domain, "excerpt": e.excerpt} for e in data.evidence],
         ),
     ]
+    if data.query.original_questions:
+        # The questions above are restatements; the reviewer sees what the customer really asked, so a
+        # restatement that drifted can only lead to a downgrade, never to an answer to another question.
+        sections.append(section(SectionKind.UNTRUSTED_DATA, "customer_questions", list(data.query.original_questions)))
     call = build_request(
         KNOWLEDGE_SUFFICIENCY_PROMPT_V1,
         KnowledgeSufficiencyOpinion,

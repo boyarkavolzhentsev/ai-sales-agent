@@ -237,6 +237,24 @@ source stops being used at once; its vectors are deleted by the next `knowledge-
 `knowledge-index` fails (e.g. a provider error), fix the cause and run it again: valid vectors
 are kept and only the missing ones are embedded.
 
+### Conversation languages
+
+One approved fact set can answer customers in several languages. Write the knowledge in one language
+(`locale: en`), list every language it may ground in each document (`supported_locales: [en, uk, ru, da]`),
+and configure the deployment:
+
+```bash
+SALES_AGENT_KNOWLEDGE_LOCALE=en
+SALES_AGENT_CONVERSATION_LOCALES=en,uk,ru,da
+```
+
+For a question in a listed language other than the knowledge language, the LLM restates the extracted
+questions in the knowledge language (one extra, small LLM call per message). Retrieval and the deterministic
+knowledge gate use the restatement; the customer's own questions are kept beside it in the audit record; the
+draft is written in the customer's language from approved evidence only. If the restatement fails or breaks
+its contract (wrong count, a number the customer did not write), the message escalates. A language that is
+not listed is never restated and escalates. Without these variables nothing changes.
+
 ## 11. Updates and rollback
 
 1. Stop the scheduler (or set the kill switch) and let running commands finish.

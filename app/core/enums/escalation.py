@@ -58,4 +58,8 @@ class EscalationReason(StrEnum):
     UNASSESSED_QUESTIONS = "UNASSESSED_QUESTIONS"
     UNVERIFIED_THREAD_REFERENCE = "UNVERIFIED_THREAD_REFERENCE"
     STALE_ANALYSIS = "STALE_ANALYSIS"
+    # Multilingual conversations: restating the questions in the knowledge language failed, or
+    # the draft is not in the customer's language.
+    QUESTION_NORMALIZATION_FAILURE = "QUESTION_NORMALIZATION_FAILURE"
+    REPLY_LANGUAGE_MISMATCH = "REPLY_LANGUAGE_MISMATCH"
     INTERNAL_ERROR = "INTERNAL_ERROR"

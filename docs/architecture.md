@@ -79,6 +79,29 @@ Production semantic retrieval:
 
 Similarity alone never makes an answer safe. Existing deterministic knowledge sufficiency rules still decide whether the model may draft.
 
+### Multilingual conversations
+
+One canonical fact set serves several conversation languages. A source lists the languages it may ground
+(`supported_locales`, explicit, no wildcard); approval, external use, effective dates and conflict rules are
+unchanged. For a configured language other than the knowledge language:
+
+1. the classifier detects the customer's language and extracts the questions;
+2. a separate, bounded LLM call restates them in the knowledge language (untrusted output: it may find and gate
+   evidence, never be evidence; a wrong count, a duplicate or an added number is refused and escalates);
+3. retrieval and the deterministic word-overlap gate run on the restatement;
+4. the draft is written in the customer's language from approved evidence, then the claim check (numbers,
+   money, links and commitment phrases in English, Ukrainian, Russian and Danish) and a bounded language check
+   (wrong script, Russian for Ukrainian, English for Danish) run before operator review.
+
+### Known limitation: internal sales guidance
+
+Inbound replies (Stage 6) retrieve only the PRICING_COMMERCIAL, PRODUCTS_SERVICES, FAQ, COMPANY, MEETING_GUIDANCE and
+OBJECTIONS domains. SALES_PLAYBOOKS and ICP documents are never retrieved for a reply, whatever their `external_use`, and
+no other mechanism passes them to the drafting model. Internal sales guidance (tone, preferred phrases, discovery
+questions, targeting) therefore does not yet directly influence drafting; it is kept INTERNAL_ONLY so it can never
+become customer-facing evidence (campaigns retrieve the domains each campaign lists). Feeding approved internal
+guidance to the drafter as instructions, never as quotable evidence, is a separate future design.
+
 ### LLM boundary
 
 LLM output is always proposal data.

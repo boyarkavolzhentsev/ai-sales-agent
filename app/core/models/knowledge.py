@@ -43,11 +43,21 @@ class KnowledgeSource(CoreModel):
     effective_from: AwareDatetime | None = None
     review_by: AwareDatetime | None = None
     supersedes: EntityId | None = None
+    # ``locale`` is the language the content is written in. ``supported_locales``, when given,
+    # is the complete, explicit list of conversation languages this source may ground (it
+    # includes ``locale``). Empty: the content language only. There is no wildcard.
     locale: LocaleTag
+    supported_locales: tuple[LocaleTag, ...] = ()
     tags: UniqueNonEmptyStrs = ()
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
+        if self.supported_locales:
+            primaries = [tag.split("-")[0].casefold() for tag in self.supported_locales]
+            if len(set(primaries)) != len(primaries):
+                raise ValueError("supported_locales must not repeat a language")
+            if self.locale.split("-")[0].casefold() not in primaries:
+                raise ValueError("supported_locales must include the source's own locale")
         if (self.approved_by is None) != (self.approved_at is None):
             raise ValueError("approved_by and approved_at must be set together")
         if self.approval_status is KnowledgeApprovalStatus.APPROVED and self.approved_by is None:
@@ -80,15 +90,22 @@ class KnowledgeQuery(CoreModel):
     questions: Annotated[UniqueNonEmptyStrs, Field(min_length=1)]
     allowed_domains: Annotated[UniqueDomains, Field(min_length=1)]
     required_domains: UniqueDomains = ()
+    # The conversation language: it decides which sources may be used (their supported locales).
     locale: LocaleTag
     top_k: PositiveInt
     correlation_id: EntityId
+    # When the conversation is not in the knowledge language: the customer's own questions, in
+    # the same order as ``questions``, which then hold their knowledge-language restatements
+    # (model output, untrusted: used to find and gate evidence only, never as evidence).
+    original_questions: UniqueNonEmptyStrs = ()
 
     @model_validator(mode="after")
     def _check_domains(self) -> Self:
         outside = [domain for domain in self.required_domains if domain not in self.allowed_domains]
         if outside:
             raise ValueError(f"required_domains not in allowed_domains: {outside}")
+        if self.original_questions and len(self.original_questions) != len(self.questions):
+            raise ValueError("original_questions must match questions one to one")
         return self
 
 

@@ -67,7 +67,7 @@ from app.inbound.decision import (
     stage_path,
 )
 from app.inbound.errors import IdempotencyCollisionError, InboundProcessingError
-from app.inbound.knowledge_query import build_query
+from app.inbound.knowledge_query import build_query, in_knowledge_language
 from app.inbound.lead_resolution import resolve_contact, resolve_lead
 from app.inbound.models import InboundConfig, InboundEnvelope, InboundResult, PrefilterOutcome, stable_id
 from app.inbound.prefilter import prefilter
@@ -83,6 +83,8 @@ from app.llm import (
     LLMContractViolationError,
     LLMError,
     NextStep,
+    NormalizationInput,
+    NormalizationOutcome,
     ReplyCompositionInput,
     StructuredLLM,
     SufficiencyInput,
@@ -91,6 +93,8 @@ from app.llm import (
     classify_intent,
     compose_reply,
     assess_sufficiency,
+    normalize_for_knowledge,
+    reply_language_problem,
     to_intent_classification,
 )
 from app.llm.inputs import MAX_EMAIL_BODY_CHARS
@@ -153,6 +157,7 @@ class Analysis:
     knowledge: KnowledgeResult | None = None
     assessment: KnowledgeAssessment | None = None
     sufficiency: SufficiencyOutcome | None = None
+    normalization: NormalizationOutcome | None = None
     composition: CompositionOutcome | None = None
     detail: str | None = None
     add_dnc: bool = False
@@ -488,6 +493,22 @@ class InboundService:
         query = plan.query
         if query is None:
             return analysis.escalate(EscalationReason.NO_ANSWERABLE_QUESTIONS)
+        if self._needs_knowledge_language(query.locale):
+            # Fail closed: without a restatement there is no grounded answer, never a guess.
+            try:
+                normalization = normalize_for_knowledge(
+                    self._llm,
+                    NormalizationInput(questions=query.questions, customer_language=query.locale,
+                                       knowledge_language=self._config.knowledge_locale),
+                    correlation_id=correlation_id,
+                )
+            except LLMContractViolationError as exc:
+                return replace(analysis, query=query).escalate(EscalationReason.CONTRACT_VIOLATION, detail=f"normalizer: {exc}")
+            except LLMError as exc:
+                return replace(analysis, query=query).escalate(EscalationReason.QUESTION_NORMALIZATION_FAILURE,
+                                                               detail=type(exc).__name__)
+            query = in_knowledge_language(query, proposal.intent, normalization.output.questions)
+            analysis = replace(analysis, normalization=normalization)
         try:
             knowledge = self._knowledge.evaluate(query, self._clock.now())
         except KnowledgeRetrievalError as exc:
@@ -534,7 +555,17 @@ class InboundService:
         analysis = replace(analysis, composition=composition)
         if not composition.claim_check.passed:
             return analysis.escalate(EscalationReason.CLAIM_CHECK_FAILED)
+        language = reply_language_problem(f"{composition.proposal.subject}\n{composition.proposal.body}", query.locale)
+        if language is not None:
+            return analysis.escalate(EscalationReason.REPLY_LANGUAGE_MISMATCH, detail=language)
         return replace(analysis, decision=ReplyDecision.DRAFT_FOR_REVIEW)
+
+    def _needs_knowledge_language(self, locale: str) -> bool:
+        """A configured conversation language other than the knowledge language. Any other
+        language is left as it is: its sources simply do not match, and it escalates."""
+        primary = locale.split("-")[0].casefold()
+        configured = {tag.split("-")[0].casefold() for tag in self._config.conversation_locales}
+        return primary in configured and primary != self._config.knowledge_locale.split("-")[0].casefold()
 
     @staticmethod
     def _with_unsubscribe(analysis: Analysis, observation: Observation) -> Analysis:
@@ -610,6 +641,8 @@ class InboundService:
                 query_ref = ref(RefKind.KNOWLEDGE_QUERY, analysis.query.query_id)
                 if analysis.sufficiency is not None:
                     uow.provenance.append(provenance_record(analysis.sufficiency.metadata, artifact=query_ref, inputs=(msg_ref,), evidence_ids=evidence_ids, code_version=code_version))
+                if analysis.normalization is not None:
+                    uow.provenance.append(provenance_record(analysis.normalization.metadata, artifact=query_ref, inputs=(msg_ref,), evidence_ids=(), code_version=code_version))
                 append(Events.KNOWLEDGE_ASSESSED, (query_ref, *lead_refs), {
                     "query": analysis.query.model_dump(mode="json"),
                     "evidence": [
@@ -620,6 +653,7 @@ class InboundService:
                     "retrieval": analysis.knowledge.retrieval.model_dump(mode="json"),
                     "final_assessment": analysis.assessment.model_dump(mode="json") if analysis.assessment else None,
                     "sufficiency_llm": llm_call_summary(analysis.sufficiency.metadata) if analysis.sufficiency else None,
+                    "normalization_llm": llm_call_summary(analysis.normalization.metadata) if analysis.normalization else None,
                 })
 
             newly_closed: Lead | None = None

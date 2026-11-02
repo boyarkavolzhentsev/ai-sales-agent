@@ -17,7 +17,7 @@ from pydantic import AfterValidator, Field, model_validator
 from app.campaign import CampaignExecutionConfig
 from app.conversation import FollowUpConfig
 from app.core.models.base import CoreModel
-from app.core.models.types import EmailAddress, NonEmptyStr
+from app.core.models.types import EmailAddress, LocaleTag, NonEmptyStr
 from app.core.validation import unique_items
 from app.dispatch import DispatchConfig
 from app.inbound import InboundConfig
@@ -76,6 +76,23 @@ class WebSettings(CoreModel):
     docs_enabled: bool = False
 
 
+class LanguageSettings(CoreModel):
+    """The language approved knowledge is written in, and every language customers may write in
+    and be answered in. Explicit lists only: an unlisted language is never restated."""
+
+    knowledge_locale: LocaleTag = "en"
+    conversation_locales: Annotated[tuple[LocaleTag, ...], Field(min_length=1)] = ("en",)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        primaries = [tag.split("-")[0].casefold() for tag in self.conversation_locales]
+        if len(set(primaries)) != len(primaries):
+            raise ValueError("conversation_locales must not repeat a language")
+        if self.knowledge_locale.split("-")[0].casefold() not in primaries:
+            raise ValueError("conversation_locales must include the knowledge locale")
+        return self
+
+
 class RuntimeConfig(CoreModel):
     mode: RuntimeMode
     # Logging-safe identity of this application instance.
@@ -94,6 +111,7 @@ class RuntimeConfig(CoreModel):
     campaign: CampaignSettings = CampaignSettings()
     worker: WorkerSettings = WorkerSettings()
     web: WebSettings = WebSettings()
+    languages: LanguageSettings = LanguageSettings()
     integrations: IntegrationConfig = IntegrationConfig()
     secrets: ProviderSecrets = ProviderSecrets()
     pipeline: PipelineConfig = PipelineConfig()
@@ -105,12 +123,16 @@ class RuntimeConfig(CoreModel):
             raise ValueError("an in-memory database is only allowed in TEST mode")
         if self.window.timezone != self.limits.timezone:
             raise ValueError("the sending window and the limits must use the same time zone")
+        if self.commercial.knowledge_locale.split("-")[0] != self.languages.knowledge_locale.split("-")[0]:
+            raise ValueError("the price catalog must read the knowledge language")
         return self
 
     # ---- The existing subsystem contracts, built from the shared values ------------------
 
     def inbound_config(self) -> InboundConfig:
-        return InboundConfig(own_addresses=self.mailboxes, sender=self.sender, code_version=self.code_version)
+        return InboundConfig(own_addresses=self.mailboxes, sender=self.sender, code_version=self.code_version,
+                             knowledge_locale=self.languages.knowledge_locale,
+                             conversation_locales=self.languages.conversation_locales)
 
     def operator_config(self) -> OperatorConfig:
         return OperatorConfig(authorized_operator_ids=self.operator_ids, sender=self.sender)

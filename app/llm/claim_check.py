@@ -217,6 +217,42 @@ COMMITMENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.I,
         ),
     ),
+    # A satisfaction figure stated as a fact about customers ("our customers are 100% satisfied"). Asking a prospect
+    # whether they are 100% satisfied with their current supplier is not a claim and is not matched.
+    ("ABSOLUTE_PROMISE", re.compile(
+        r"\b(?:lowest\s+prices?|cheapest|always\s+on\s+time|never\s+(?:late|fail)"
+        r"|(?:clients|customers)\s+(?:are|were|report|reported)\s+100\s?%\s+satisfied"
+        r"|100\s?%\s+(?:customer\s+|client\s+)?satisfaction|100\s?%\s+guarant\w*)", re.I)),
+    # Ukrainian, Russian and Danish: the same concepts, written the way they are actually said
+    # (verb forms and stems, not word-for-word translations). Mentioning a topic is fine;
+    # promising it is not, so the patterns look for the promise.
+    ("GUARANTEE", re.compile(r"(?<!\w)(?:гарант\w*|garant\w*)", re.I)),
+    ("REFUND_PROMISE", re.compile(
+        r"(?<!\w)(?:поверн\w*\s+(?:\w+\s+){0,2}(?:кошт|грош)\w*"  # uk
+        r"|верн(?:ём|ем|ут)\s+(?:\w+\s+){0,2}(?:деньг|средств)\w*|возврат\w*\s+(?:деньг|средств)\w*"  # ru
+        r"|refunder\w*|tilbagebetal\w*|(?:penge|pengene)\s+tilbage)", re.I)),  # da
+    ("DISCOUNT_PROMISE", re.compile(
+        r"(?<!\w)(?:(?:надамо|дамо|запропонуємо|зробимо|можемо\s+(?:дати|надати|запропонувати))\s+(?:вам\s+)?(?:\w+\s+)?знижк\w*"
+        r"|знижк\w*\s+(?:у\s+|в\s+)?\d+\s?%"  # uk
+        r"|(?:предоставим|дадим|предложим|сделаем|можем\s+(?:дать|предоставить|предложить))\s+(?:вам\s+)?(?:\w+\s+)?скидк\w*"
+        r"|скидк\w*\s+(?:в\s+)?\d+\s?%"  # ru
+        r"|(?:giver|kan\s+give|tilbyder|kan\s+tilbyde)\s+(?:jer|dig|dem)?\s*(?:en\s+)?(?:\w+\s+)?rabat\w*|\d+\s?%\s+rabat)", re.I)),  # da
+    ("CONTRACT_ACCEPTANCE", re.compile(
+        r"(?<!\w)(?:(?:приймаємо|погоджуємо?ся\s+(?:з|на))\s+(?:ваш\w*\s+)?(?:умов|договір|контракт|пропозиці)\w*"  # uk
+        r"|(?:принимаем|согласны\s+с|соглашаемся\s+(?:с|на))\s+(?:ваш\w*\s+)?(?:услови|договор|контракт|предложени)\w*"  # ru
+        r"|vi\s+(?:accepterer|godkender|er\s+enige\s+i)\s+(?:jeres\s+|dine\s+)?(?:vilkår|kontrakt|aftale|tilbud)\w*)", re.I)),  # da
+    ("MEETING_CONFIRMED", re.compile(
+        r"(?<!\w)(?:(?:зустріч|дзвін|огляд)\w*\s+(?:\w+\s+)?(?:призначен|підтвердженн?|заброньован)\w*"
+        r"|(?:ми\s+)?(?:призначили|забронювали)\s+(?:вам\s+)?(?:зустріч|дзвінок|огляд)"  # uk
+        r"|(?:встреч|звон|осмотр)\w*\s+(?:\w+\s+)?(?:назначен|подтвержден|забронирован)\w*"
+        r"|(?:мы\s+)?(?:назначили|забронировали)\s+(?:вам\s+)?(?:встречу|звонок|осмотр)"  # ru
+        r"|(?:mødet|opkaldet|besigtigelsen|aftalen)\s+er\s+(?:booket|bekræftet|planlagt)|vi\s+har\s+(?:booket|planlagt)\s)", re.I)),  # da
+    ("ABSOLUTE_PROMISE", re.compile(
+        r"(?<!\w)(?:найнижч\w*\s+цін\w*|найдешевш\w*|завжди\s+вчасно|ніколи\s+не\s+(?:запізн|підвод)\w*"  # uk
+        r"|сам\w*\s+низк\w*\s+цен\w*|дешевле\s+всех|всегда\s+вовремя|никогда\s+не\s+(?:опазд|подвод)\w*"  # ru
+        r"|laveste\s+pris\w*|billigst\w*|altid\s+til\s+tiden|aldrig\s+for\s+sent"  # da
+        r"|(?:клієнт|замовник|клиент|заказчик)\w*\s+(?:\w+\s+){0,2}(?:на\s+)?100\s?%"  # uk / ru: customers ... 100%
+        r"|(?:kunder|kunderne|klienter)\s+(?:\w+\s+){0,2}100\s?%)", re.I)),  # da: customers ... 100%
 )
 
 

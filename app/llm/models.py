@@ -26,6 +26,8 @@ class LLMTask(StrEnum):
     KNOWLEDGE_SUFFICIENCY = "KNOWLEDGE_SUFFICIENCY"
     REPLY_COMPOSITION = "REPLY_COMPOSITION"
     THREAD_SUMMARY = "THREAD_SUMMARY"
+    # Restating the customer's questions in the knowledge language, for retrieval and the gate only.
+    QUESTION_NORMALIZATION = "QUESTION_NORMALIZATION"
     # Stage 18: the Stage 12/13 AI contracts (prompts live with their adapters in app.ai).
     QUALIFICATION_EXTRACTION = "QUALIFICATION_EXTRACTION"
     COMMERCIAL_EXTRACTION = "COMMERCIAL_EXTRACTION"

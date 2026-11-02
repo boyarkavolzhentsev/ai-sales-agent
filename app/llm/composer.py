@@ -101,6 +101,7 @@ def compose_reply(llm: StructuredLLM, data: ReplyCompositionInput, *, correlatio
                 "sender": data.sender.model_dump(mode="json"),
                 "knowledge_decision": data.assessment.decision,
                 "locale": data.locale,
+                "reply_language": data.locale,
             },
         ),
         section(

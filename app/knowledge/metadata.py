@@ -52,6 +52,9 @@ class SourceMetadata(CoreModel):
     effective_from: AwareDatetime
     review_by: AwareDatetime
     locale: LocaleTag
+    # Optional, explicit: every conversation language this source may ground, including its own
+    # ``locale``. Never a wildcard; omitted means the content language only.
+    supported_locales: Annotated[tuple[LocaleTag, ...], Field(min_length=1)] | None = None
     tags: Annotated[tuple[NonEmptyStr, ...], AfterValidator(unique_items)]
     approved_by: NonEmptyStr | None = None
     approved_at: AwareDatetime | None = None
@@ -97,6 +100,7 @@ def build_knowledge_source(
             review_by=meta.review_by,
             supersedes=meta.supersedes,
             locale=meta.locale,
+            supported_locales=meta.supported_locales or (),
             tags=meta.tags + extra_tags,
         )
     except ValidationError as exc:
@@ -117,13 +121,18 @@ def locale_compatible(source_locale: str, query_locale: str) -> bool:
     return source_locale.split("-")[0].casefold() == query_locale.split("-")[0].casefold()
 
 
+def serves_locale(source: KnowledgeSource, query_locale: str) -> bool:
+    """The source's own language, or one of the languages it explicitly lists."""
+    return any(locale_compatible(tag, query_locale) for tag in (source.locale, *source.supported_locales))
+
+
 def classify_source(source: KnowledgeSource, now: datetime, query_locale: str) -> SourceUsability:
     """Usability of one version on its own (supersession is decided in select_sources)."""
     if source.approval_status is not KnowledgeApprovalStatus.APPROVED:
         return SourceUsability.NOT_APPROVED
     if source.external_use is not KnowledgeExternalUse.EXTERNAL_OK:
         return SourceUsability.INTERNAL_ONLY
-    if not locale_compatible(source.locale, query_locale):
+    if not serves_locale(source, query_locale):
         return SourceUsability.LOCALE_MISMATCH
     if source.effective_from is None or source.effective_from > now:
         return SourceUsability.NOT_YET_EFFECTIVE

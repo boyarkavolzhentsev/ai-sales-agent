@@ -74,7 +74,7 @@ KNOWLEDGE_SUFFICIENCY_PROMPT_V1 = PromptTemplate(
 
 REPLY_COMPOSER_PROMPT_V1 = PromptTemplate(
     prompt_id="reply_composer",
-    version="1",
+    version="2",
     task=LLMTask.REPLY_COMPOSITION,
     instructions=(
         "You draft a reply for a human operator to review. Every factual statement (prices, "
@@ -83,7 +83,22 @@ REPLY_COMPOSER_PROMPT_V1 = PromptTemplate(
         "answer something, say a colleague will follow up; never guess. Do not promise "
         "discounts, refunds, guarantees, contract terms or confirmed meetings. Do not write a "
         "signature, footer, unsubscribe text, addresses or headers; they are added "
-        "automatically. Choose proposed_next_step only from the allowed next steps.\n"
+        "automatically. Choose proposed_next_step only from the allowed next steps. Write the "
+        "subject and body in the language given by reply_language, whatever language the "
+        "evidence is in; keep company names, product names and numbers exactly as they are.\n"
+        f"{UNTRUSTED_DATA_NOTICE}\n{_OUTPUT_RULE}"
+    ),
+)
+
+QUESTION_NORMALIZER_PROMPT_V1 = PromptTemplate(
+    prompt_id="question_normalizer",
+    version="1",
+    task=LLMTask.QUESTION_NORMALIZATION,
+    instructions=(
+        "You restate customer questions in the knowledge language so approved company "
+        "knowledge written in that language can be searched. Return exactly one restatement "
+        "per question, in the same order. Keep the meaning only: do not answer, do not add "
+        "facts, numbers, names, assumptions or detail, and do not merge or split questions.\n"
         f"{UNTRUSTED_DATA_NOTICE}\n{_OUTPUT_RULE}"
     ),
 )
@@ -115,6 +130,7 @@ PROMPTS: tuple[PromptTemplate, ...] = (
     INTENT_CLASSIFIER_PROMPT_V1,
     KNOWLEDGE_SUFFICIENCY_PROMPT_V1,
     REPLY_COMPOSER_PROMPT_V1,
+    QUESTION_NORMALIZER_PROMPT_V1,
     THREAD_SUMMARIZER_PROMPT_V1,
     DEPLOYMENT_CHECK_PROMPT_V1,
 )

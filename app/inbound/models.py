@@ -86,10 +86,24 @@ class InboundEnvelope(CoreModel):
 
 
 class InboundConfig(CoreModel):
+    @model_validator(mode="after")
+    def _check_languages(self) -> Self:
+        primaries = [tag.split("-")[0].casefold() for tag in self.conversation_locales]
+        if len(set(primaries)) != len(primaries):
+            raise ValueError("conversation_locales must not repeat a language")
+        if self.knowledge_locale.split("-")[0].casefold() not in primaries:
+            raise ValueError("conversation_locales must include the knowledge locale")
+        return self
+
     own_addresses: Annotated[UniqueEmailAddresses, Field(min_length=1)]
     sender: SenderIdentity
     code_version: NonEmptyStr
     default_locale: LocaleTag = "en"
+    # The language approved knowledge is written in, and every language customers may be answered
+    # in (always including the knowledge language). A question in another listed language is
+    # restated in the knowledge language for retrieval; the reply is drafted in the customer's.
+    knowledge_locale: LocaleTag = "en"
+    conversation_locales: Annotated[tuple[LocaleTag, ...], Field(min_length=1)] = ("en",)
     top_k: PositiveInt = 5
     max_questions: PositiveInt = 5
     max_question_chars: PositiveInt = 300

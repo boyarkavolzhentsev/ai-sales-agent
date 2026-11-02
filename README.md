@@ -17,7 +17,7 @@ It combines **Gmail**, a signed **website API**, **semantic RAG over approved co
 - Processes inbound sales email and website messages through one pipeline
 - Classifies intent and sales context
 - Retrieves approved company knowledge with semantic RAG
-- Generates grounded sales replies
+- Generates grounded sales replies, in the customer's language (one approved fact set, several conversation languages)
 - Extracts qualification and commercial signals
 - Manages leads, opportunities, follow-ups and campaigns
 - Escalates unsupported or low-confidence requests

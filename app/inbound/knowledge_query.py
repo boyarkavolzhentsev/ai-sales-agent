@@ -52,6 +52,17 @@ KEYWORD_DOMAINS: Mapping[KnowledgeDomain, frozenset[str]] = {
 }
 
 
+def in_knowledge_language(query: KnowledgeQuery, intent: LeadIntent, restated: Iterable[str]) -> KnowledgeQuery:
+    """The same query with its questions restated in the knowledge language (one per original,
+    same order). The originals are kept beside them, and domain routing is redone on the
+    restatements, because the routing keywords are written in the knowledge language. The
+    conversation ``locale`` is unchanged: it still decides which sources may be used."""
+    questions = tuple(restated)
+    allowed, required = route_domains(intent, questions)
+    return KnowledgeQuery.model_validate(query.model_dump() | {
+        "questions": questions, "original_questions": query.questions, "allowed_domains": allowed, "required_domains": required})
+
+
 @dataclass(frozen=True)
 class QuestionSet:
     """``kept`` are assessed. ``omitted`` exceeded a processing limit (length or count);
