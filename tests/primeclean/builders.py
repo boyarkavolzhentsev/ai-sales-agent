@@ -30,7 +30,7 @@ from tests.telegram.builders import Console, console
 
 ROOT = Path(__file__).resolve().parents[2]
 KNOWLEDGE = ROOT / "knowledge_base"
-PC_NOW = datetime(2026, 11, 2, 10, 0, tzinfo=UTC)  # a Monday inside the send window, inside every review period
+PC_NOW = datetime(2026, 11, 16, 10, 0, tzinfo=UTC)  # a Monday inside the send window, inside every review period
 LANGUAGE_VALUES = {"KNOWLEDGE_LOCALE": "en", "CONVERSATION_LOCALES": "en,uk,ru,da"}
 __all__ = ["KNOWLEDGE", "LANGUAGES", "PC_NOW", "TOPICS", "PrimeClean", "asked", "deployment", "drafting_model", "restate"]
 
@@ -72,6 +72,10 @@ AXES: tuple[frozenset[str], ...] = tuple(frozenset(words.split()) for words in (
     "time discuss minutes", "presentation send information", "months gladly", "responsibility contact who",
     "management approval proposal manager", "know registered trust", "doubts quality test trial",
     "staff reliable confidentiality security", "guarantees guarantee",
+    "move moves moving", "tax deduction servicefradrag",  # the Sent-mail audit additions
+    "refrigerator", "oven", "dishes", "rubbish", "electronics televisions phones computers", "mould", "drains",
+    "linen laundry ironing", "included extra standard",  # the standard cleaning plan
+    "promotion discount off",  # the first-contact promotion
 ))
 
 

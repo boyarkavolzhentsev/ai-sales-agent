@@ -53,6 +53,109 @@ TOPICS: dict[str, dict[str, object]] = {
             "da": "Ja, vi kan tilpasse rengøringen til jeres kontors skema, også uden for normal arbejdstid.",
         },
     },
+    "move_out": {  # Sent-mail audit, 2026: a service line added in services version 2
+        "intent": "INFO_REQUEST", "restated": "Do you offer move-out cleaning?", "grounds": ("move-out cleaning",),
+        "asked": {"en": "Do you offer move-out cleaning?", "uk": "Чи робите ви прибирання при виїзді з квартири?",
+                  "ru": "Делаете ли вы уборку при выезде из квартиры?", "da": "Tilbyder I flytterengøring?"},
+        "reply": {
+            "en": "Yes, we provide move-out cleaning before a home is handed over, as well as move-in cleaning. The scope is agreed in a written offer. We would be glad to help.",
+            "uk": "Так, ми робимо прибирання при виїзді перед передачею житла, а також прибирання перед заселенням. Обсяг робіт погоджується в письмовій пропозиції. Будемо раді допомогти.",
+            "ru": "Да, мы делаем уборку при выезде перед передачей жилья, а также уборку перед заселением. Объём работ согласуется в письменном предложении. Будем рады помочь.",
+            "da": "Ja, vi tilbyder flytterengøring, før boligen afleveres, og rengøring før indflytning. Omfanget aftales i et skriftligt tilbud. Vi hjælper gerne.",
+        },
+    },
+    "tax_deduction": {  # Sent-mail audit, 2026: the servicefradrag answer added in FAQ version 2
+        "intent": "INFO_REQUEST", "restated": "Can I get a tax deduction for home cleaning?", "grounds": ("servicefradrag",),
+        "asked": {"en": "Can I get a tax deduction for home cleaning?", "uk": "Чи можу я отримати податкове відрахування за прибирання вдома?",
+                  "ru": "Могу ли я получить налоговый вычет за уборку дома?", "da": "Kan jeg få fradrag for rengøring i hjemmet?"},
+        "reply": {
+            "en": "Private customers may be able to use the Danish household-service tax deduction (servicefradrag) for the labour part of eligible home cleaning. It depends on the applicable Danish rules and your own situation, so we cannot confirm it for you, but we show the labour on the invoice.",
+            "uk": "Приватні клієнти можуть мати право на данське податкове відрахування за побутові послуги (servicefradrag) за вартість роботи при прибиранні житла. Це залежить від чинних данських правил і вашої ситуації, тому ми не можемо це підтвердити, але вказуємо вартість роботи в рахунку.",
+            "ru": "Частные клиенты могут иметь право на датский налоговый вычет за бытовые услуги (servicefradrag) за стоимость работы при уборке жилья. Это зависит от действующих датских правил и вашей ситуации, поэтому мы не можем это подтвердить, но указываем стоимость работы в счёте.",
+            "da": "Private kunder kan muligvis bruge servicefradraget for arbejdslønnen ved rengøring i hjemmet. Det afhænger af de gældende danske regler og din egen situation, så vi kan ikke bekræfte det for dig, men vi angiver arbejdslønnen på fakturaen.",
+        },
+    },
+    # ---- The standard cleaning plan (user-supplied, 2026-11-04): what is included vs extra --------------------------
+    "fridge": {
+        "intent": "INFO_REQUEST", "restated": "Do you clean inside the refrigerator?",
+        "grounds": ("Cleaning the inside of the refrigerator is an extra service",),
+        "asked": {"en": "Do you clean inside the refrigerator?", "uk": "Чи миєте ви холодильник усередині?",
+                  "ru": "Моете ли вы холодильник внутри?", "da": "Gør I rent inde i køleskabet?"},
+        "reply": {
+            "en": "Our standard cleaning includes wiping the refrigerator on the outside. Cleaning the inside of the refrigerator is an extra service, available for an additional charge or by separate agreement.",
+            "uk": "Стандартне прибирання включає протирання холодильника зовні. Миття холодильника всередині — додаткова послуга за окрему плату або за окремою домовленістю.",
+            "ru": "Стандартная уборка включает протирание холодильника снаружи. Мытьё холодильника внутри — дополнительная услуга за отдельную плату или по отдельной договорённости.",
+            "da": "Standardrengøringen omfatter aftørring af køleskabet udvendigt. Rengøring inde i køleskabet er en ekstra ydelse mod merbetaling eller efter særskilt aftale.",
+        },
+    },
+    "oven": {
+        "intent": "INFO_REQUEST", "restated": "Do you clean the oven?",
+        "grounds": ("Deep cleaning of the oven, including the inside, is an extra service",),
+        "asked": {"en": "Do you clean the oven?", "uk": "Чи чистите ви духовку?", "ru": "Чистите ли вы духовку?", "da": "Gør I ovnen ren?"},
+        "reply": {
+            "en": "Our standard cleaning includes wiping kitchen appliances, such as the oven, on the outside. Deep cleaning of the oven, including the inside, is an extra service, available for an additional charge or by separate agreement.",
+            "uk": "Стандартне прибирання включає протирання кухонної техніки, зокрема духовки, зовні. Глибоке чищення духовки, зокрема всередині, — додаткова послуга за окрему плату або за окремою домовленістю.",
+            "ru": "Стандартная уборка включает протирание кухонной техники, в том числе духовки, снаружи. Глубокая чистка духовки, в том числе внутри, — дополнительная услуга за отдельную плату или по отдельной договорённости.",
+            "da": "Standardrengøringen omfatter udvendig aftørring af køkkenmaskiner, også ovnen. Grundig rengøring af ovnen, også indvendigt, er en ekstra ydelse mod merbetaling eller efter særskilt aftale.",
+        },
+    },
+    "window_in_plan": {
+        "intent": "INFO_REQUEST", "restated": "Is window cleaning included in the standard cleaning?",
+        "grounds": ("PrimeClean offers window cleaning, but it is not included in the standard cleaning plan",),
+        "asked": {"en": "Is window cleaning included in the standard cleaning?", "uk": "Чи входить миття вікон у стандартне прибирання?",
+                  "ru": "Входит ли мытьё окон в стандартную уборку?", "da": "Er vinduespudsning inkluderet i standardrengøringen?"},
+        "reply": {
+            "en": "We offer window cleaning, but it is not included in the standard cleaning plan. It is an extra service, available for an additional charge or by separate agreement.",
+            "uk": "Ми пропонуємо миття вікон, але воно не входить до стандартного плану прибирання. Це додаткова послуга за окрему плату або за окремою домовленістю.",
+            "ru": "Мы предлагаем мытьё окон, но оно не входит в стандартный план уборки. Это дополнительная услуга за отдельную плату или по отдельной договорённости.",
+            "da": "Vi tilbyder vinduespudsning, men det er ikke inkluderet i standardrengøringsplanen. Det er en ekstra ydelse mod merbetaling eller efter særskilt aftale.",
+        },
+    },
+    "electronics": {
+        "intent": "INFO_REQUEST", "restated": "Do you clean electronics?",
+        "grounds": ("Wiping or dusting electronics such as televisions, phones and computers is not included",),
+        "asked": {"en": "Do you clean electronics?", "uk": "Чи протираєте ви електроніку?", "ru": "Протираете ли вы электронику?",
+                  "da": "Tørrer I elektronik af?"},
+        "reply": {
+            "en": "Wiping or dusting electronics such as televisions, phones and computers is not included in the standard cleaning. It is an extra service, available for an additional charge or by separate agreement.",
+            "uk": "Протирання електроніки, як-от телевізорів, телефонів і комп’ютерів, не входить до стандартного прибирання. Це додаткова послуга за окрему плату або за окремою домовленістю.",
+            "ru": "Протирание электроники, например телевизоров, телефонов и компьютеров, не входит в стандартную уборку. Это дополнительная услуга за отдельную плату или по отдельной договорённости.",
+            "da": "Aftørring af elektronik som fjernsyn, telefoner og computere er ikke inkluderet i standardrengøringen. Det er en ekstra ydelse mod merbetaling eller efter særskilt aftale.",
+        },
+    },
+    "dishes": {
+        "intent": "INFO_REQUEST", "restated": "Do you wash dishes?", "grounds": ("Washing dishes is not included in the standard cleaning",),
+        "asked": {"en": "Do you wash dishes?", "uk": "Чи миєте ви посуд?", "ru": "Моете ли вы посуду?", "da": "Vasker I op?"},
+        "reply": {
+            "en": "Washing dishes is not included in the standard cleaning. It is an extra service, available for an additional charge or by separate agreement.",
+            "uk": "Миття посуду не входить до стандартного прибирання. Це додаткова послуга за окрему плату або за окремою домовленістю.",
+            "ru": "Мытьё посуды не входит в стандартную уборку. Это дополнительная услуга за отдельную плату или по отдельной договорённости.",
+            "da": "Opvask er ikke inkluderet i standardrengøringen. Det er en ekstra ydelse mod merbetaling eller efter særskilt aftale.",
+        },
+    },
+    "rubbish": {
+        "intent": "INFO_REQUEST", "restated": "Do you take out the rubbish?",
+        "grounds": ("Taking out the rubbish is not included in the standard cleaning",),
+        "asked": {"en": "Do you take out the rubbish?", "uk": "Чи виносите ви сміття?", "ru": "Выносите ли вы мусор?", "da": "Tager I skraldet med ud?"},
+        "reply": {
+            "en": "Taking out the rubbish is not included in the standard cleaning. It is an extra service, available for an additional charge or by separate agreement.",
+            "uk": "Винесення сміття не входить до стандартного прибирання. Це додаткова послуга за окрему плату або за окремою домовленістю.",
+            "ru": "Вынос мусора не входит в стандартную уборку. Это дополнительная услуга за отдельную плату или по отдельной договорённости.",
+            "da": "At tage skraldet med ud er ikke inkluderet i standardrengøringen. Det er en ekstra ydelse mod merbetaling eller efter særskilt aftale.",
+        },
+    },
+    # ---- The approved first-contact promotion (2026-11-13), asked about by the customer ------------------------------
+    "promotion": {
+        "intent": "PRICING_REQUEST", "restated": "How big is the discount if we reply within 24 hours?", "grounds": ("up to 14%",),
+        "asked": {"en": "How big is the discount if we reply within 24 hours?", "uk": "Яка знижка, якщо ми відповімо протягом 24 годин?",
+                  "ru": "Какая скидка, если мы ответим в течение 24 часов?", "da": "Hvor stor er rabatten, hvis vi svarer inden for 24 timer?"},
+        "reply": {
+            "en": "If you contact us within 24 hours after our first message, you can get up to 14% off. The exact discount is confirmed in the offer for your case.",
+            "uk": "Якщо ви зв’яжетеся з нами протягом 24 годин після нашого першого повідомлення, ви можете отримати знижку до 14%. Точний розмір знижки підтверджується в пропозиції для вашого випадку.",
+            "ru": "Если вы свяжетесь с нами в течение 24 часов после нашего первого сообщения, вы можете получить скидку до 14%. Точный размер скидки подтверждается в предложении для вашего случая.",
+            "da": "Hvis I kontakter os inden for 24 timer efter vores første besked, kan I få op til 14% rabat. Den præcise rabat bekræftes i tilbuddet til jer.",
+        },
+    },
     "after_six": {
         "intent": "INFO_REQUEST", "restated": "Can you clean after 18:00?", "grounds": ("office schedule",),
         "asked": {"en": "Can you clean after 18:00?", "uk": "Чи можете ви прибирати після 18:00?",
@@ -252,6 +355,11 @@ UNSUPPORTED: dict[str, dict[str, object]] = {
     "vat": {"intent": "PRICING_REQUEST", "restated": "Do your prices include VAT?",
             "asked": {"en": "Do your prices include VAT?", "uk": "Чи включають ваші ціни ПДВ?",
                       "ru": "Включают ли ваши цены НДС?", "da": "Er jeres priser inklusive moms?"}},
+    "satisfaction_guarantee": {"intent": "INFO_REQUEST", "restated": "Do you offer a 24-hour satisfaction guarantee?",  # held, Sent-mail audit
+                               "asked": {"en": "Do you offer a 24-hour satisfaction guarantee?",
+                                         "uk": "Чи даєте ви 24-годинну гарантію задоволення?",
+                                         "ru": "Даёте ли вы 24-часовую гарантию удовлетворённости?",
+                                         "da": "Giver I 24 timers tilfredshedsgaranti?"}},
     "payment_deadline": {"intent": "PRICING_REQUEST", "restated": "How many days do we have to pay the invoice?",
                          "asked": {"en": "How many days do we have to pay the invoice?", "uk": "Скільки днів у нас є на оплату рахунку?",
                                    "ru": "Сколько дней у нас есть на оплату счёта?", "da": "Hvor mange dage har vi til at betale fakturaen?"}},

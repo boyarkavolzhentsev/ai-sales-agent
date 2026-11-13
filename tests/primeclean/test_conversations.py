@@ -53,7 +53,25 @@ def test_d_services(pc: PrimeClean, language: str) -> None:
     result = pc.ask("services", language)
     body = drafted(result, "services", language)
     restated_as(result, "services", language)
-    assert {"primeclean-faq", "primeclean-services"} <= cited(result) and not any(c.isdigit() for c in body)
+    assert "primeclean-services" in cited(result) and not any(c.isdigit() for c in body)
+    assert {(e["source_id"], e["source_version"]) for e in result["assessed"]["evidence"]} >= {("primeclean-services", 2)}
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_d_move_out_cleaning_is_a_supported_service(pc: PrimeClean, language: str) -> None:
+    body = drafted(result := pc.ask("move_out", language), "move_out", language)
+    excerpts = pc.excerpts(result)
+    assert any(source == "primeclean-services" and "move-out cleaning" in text for source, text in excerpts.values())
+    assert "primeclean-services" in cited(result) and not any(c.isdigit() for c in body)
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_d_the_tax_deduction_is_answered_with_its_conditions(pc: PrimeClean, language: str) -> None:
+    body = drafted(result := pc.ask("tax_deduction", language), "tax_deduction", language)
+    cited_text = " ".join(text for evidence_id, (source, text) in pc.excerpts(result).items()
+                          if evidence_id in result["final"]["evidence_ids"])
+    assert "primeclean-faq" in cited(result) and "applicable Danish rules" in cited_text
+    assert not any(c.isdigit() for c in body)  # no deduction percentage: none is approved
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
@@ -276,3 +294,81 @@ def test_l_a_drifted_restatement_is_downgraded_by_the_reviewer(pc: PrimeClean) -
 def test_l_the_restatement_is_audited_beside_the_original(pc: PrimeClean) -> None:
     result = pc.ask("price", "da")
     assert query(result)["original_questions"] == [TOPICS["price"]["asked"]["da"]] and result["assessed"]["normalization_llm"]
+
+
+# ---- P: the standard cleaning plan (2026-11-04): included vs extra, in every language ------------------------------------
+
+
+def cited_text(pc: PrimeClean, result: dict[str, Any]) -> str:
+    return " ".join(text for evidence_id, (_, text) in pc.excerpts(result).items() if evidence_id in result["final"]["evidence_ids"])
+
+
+BOUNDARIES = {  # what the cited evidence must say: the standard part (if any) and that the rest is an extra service
+    "fridge": ("wiping the refrigerator on the outside", "Cleaning the inside of the refrigerator is an extra service"),
+    "oven": ("on the outside", "Deep cleaning of the oven, including the inside, is an extra service"),
+    "window_in_plan": ("PrimeClean offers window cleaning", "it is not included in the standard cleaning plan"),
+    "electronics": ("", "is not included in the standard cleaning. It is an extra service"),
+    "dishes": ("", "Washing dishes is not included in the standard cleaning. It is an extra service"),
+    "rubbish": ("", "Taking out the rubbish is not included in the standard cleaning. It is an extra service"),
+}
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+@pytest.mark.parametrize("topic", sorted(BOUNDARIES))
+def test_p_the_plan_separates_standard_cleaning_from_extra_services(pc: PrimeClean, topic: str, language: str) -> None:
+    body = drafted(result := pc.ask(topic, language), topic, language)
+    standard, extra = BOUNDARIES[topic]
+    text = cited_text(pc, result)
+    assert "primeclean-standard-cleaning-plan" in cited(result) and standard in text and extra in text
+    assert not any(c.isdigit() for c in body)  # "an additional charge" never becomes an amount
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_p_an_invented_price_for_an_extra_service_is_caught(pc: PrimeClean, language: str) -> None:
+    invented = {"en": "Cleaning the inside of the refrigerator costs 200 DKK extra.", "uk": "Миття холодильника всередині коштує 200 DKK.",
+                "ru": "Мытьё холодильника внутри стоит 200 DKK.", "da": "Rengøring inde i køleskabet koster 200 kr. ekstra."}[language]
+    assert escalated(pc.ask("fridge", language, draft=drafting_model("fridge", override=invented))) == ["CLAIM_CHECK_FAILED"]
+
+
+# ---- Q: the approved first-contact promotion (2026-11-13) -----------------------------------------------------------------
+
+UP_TO = {"en": "up to 14%", "uk": "до 14%", "ru": "до 14%", "da": "op til 14%"}
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_q_the_promotion_keeps_24_hours_and_up_to_14_percent_in_every_language(pc: PrimeClean, language: str) -> None:
+    body = drafted(result := pc.ask("promotion", language), "promotion", language)
+    assert "primeclean-first-contact-promotion" in cited(result) and "up to 14%" in cited_text(pc, result)
+    assert "24" in body and UP_TO[language] in body
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+@pytest.mark.parametrize("rewrite", ["guaranteed", "fixed", "other_percentage", "other_hours"])
+def test_q_a_rewritten_or_invented_discount_is_caught(pc: PrimeClean, language: str, rewrite: str) -> None:
+    drafts = {
+        "guaranteed": {"en": "Contact us within 24 hours and get a guaranteed 14% discount.",
+                       "uk": "Зв’яжіться з нами протягом 24 годин і отримайте гарантовану знижку 14%.",
+                       "ru": "Свяжитесь с нами в течение 24 часов и получите гарантированную скидку 14%.",
+                       "da": "Kontakt os inden for 24 timer og få garanteret 14% rabat."},
+        "fixed": {"en": "Contact us within 24 hours and get 14% off.", "uk": "Зв’яжіться з нами протягом 24 годин і отримайте знижку 14%.",
+                  "ru": "Свяжитесь с нами в течение 24 часов и получите скидку 14%.", "da": "Kontakt os inden for 24 timer og få 14% rabat."},
+        "other_percentage": {"en": "Contact us within 24 hours and get up to 20% off.",
+                             "uk": "Зв’яжіться з нами протягом 24 годин та отримайте знижку до 20%.",
+                             "ru": "Свяжитесь с нами в течение 24 часов и получите скидку до 20%.",
+                             "da": "Kontakt os inden for 24 timer og få op til 20% rabat."},
+        "other_hours": {"en": "Contact us within 48 hours and get up to 14% off.",
+                        "uk": "Зв’яжіться з нами протягом 48 годин та отримайте знижку до 14%.",
+                        "ru": "Свяжитесь с нами в течение 48 часов и получите скидку до 14%.",
+                        "da": "Kontakt os inden for 48 timer og få op til 14% rabat."},
+    }
+    result = pc.ask("promotion", language, draft=drafting_model("promotion", override=drafts[rewrite][language]))
+    assert escalated(result) == ["CLAIM_CHECK_FAILED"]
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_q_the_promotion_cannot_be_added_to_a_later_reply(pc: PrimeClean, language: str) -> None:
+    # A reply about services is a later-stage message: its evidence holds no promotion, so the CTA cannot pass.
+    with_cta = {"en": " Contact us within 24 hours and get up to 14% off.", "uk": " Зв’яжіться з нами протягом 24 годин та встигніть отримати знижку до 14%!",
+                "ru": " Свяжитесь с нами в течение 24 часов и получите скидку до 14%.", "da": " Kontakt os inden for 24 timer og få op til 14% rabat."}[language]
+    result = pc.ask("services", language, draft=drafting_model("services", override=TOPICS["services"]["reply"][language] + with_cta))
+    assert escalated(result) == ["CLAIM_CHECK_FAILED"]

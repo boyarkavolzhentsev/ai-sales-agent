@@ -17,7 +17,9 @@ comma form is compared verbatim; currencies must match explicitly (€ = EUR, £
 "10%" == "10 percent"; dates normalize to ISO, dates without a year only to month-day,
 and numeric slash dates are compared verbatim; URLs ignore scheme, host case and a trailing
 slash; emails ignore case; phones compare digits (plus a leading "+"). Word numbers
-("two weeks") are not detected.
+("two weeks") are not detected. A percentage in a sentence about a discount keeps its
+qualifier ("discount up to 14%" vs "discount 14%"), so an approved maximum never supports a
+fixed one; discount wording around a supported "up to" figure is not a forbidden promise.
 """
 
 import re
@@ -176,6 +178,28 @@ def _money_claims(text: str) -> Iterable[tuple[re.Match[str], str]]:
         yield m, f"{_currency(m[2])} {normalize_number(m[1])}"
 
 
+# A percentage in the same sentence as a discount word is a discount figure, and its qualifier is part of the
+# value: "up to 14%" (a maximum: en "up to", uk/ru "до", da "op til") is a different claim from "14%", so evidence
+# that approves a maximum never supports a fixed, minimum or guaranteed discount of the same size.
+_DISCOUNT_WORD = re.compile(r"(?<!\w)(?:discount\w*|off\b|знижк\w*|скидк\w*|rabat\w*)", re.I)
+_UP_TO = re.compile(r"(?<!\w)(?:up\s+to|до|op\s+til)\s*$", re.I)
+_SENTENCE_END = re.compile(r"[!?\n]|\.(?!\d)")
+
+
+def _sentence_around(text: str, start: int, end: int) -> str:
+    before = [m.end() for m in _SENTENCE_END.finditer(text, 0, start)]
+    after = _SENTENCE_END.search(text, end)
+    return text[before[-1] if before else 0 : after.start() if after else len(text)]
+
+
+def _percentage_claims(text: str) -> Iterable[tuple[re.Match[str], str]]:
+    for m in re.finditer(rf"({_NUM})\s?(?:%|per\s?cent\b)", text, re.I):
+        value = f"{normalize_number(m[1])}%"
+        if _DISCOUNT_WORD.search(_sentence_around(text, m.start(), m.end())):
+            value = f"discount up to {value}" if _UP_TO.search(text[max(0, m.start() - 12) : m.start()]) else f"discount {value}"
+        yield m, value
+
+
 Extractor = Callable[[str], Iterable[tuple[re.Match[str], str]]]
 
 _EXTRACTORS: tuple[tuple[ClaimType, Extractor], ...] = (
@@ -183,7 +207,7 @@ _EXTRACTORS: tuple[tuple[ClaimType, Extractor], ...] = (
     (ClaimType.EMAIL, lambda t: ((m, m[0].casefold()) for m in re.finditer(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", t))),
     (ClaimType.DATE, _date_claims),
     (ClaimType.MONEY, _money_claims),
-    (ClaimType.PERCENTAGE, lambda t: ((m, f"{normalize_number(m[1])}%") for m in re.finditer(rf"({_NUM})\s?(?:%|per\s?cent\b)", t, re.I))),
+    (ClaimType.PERCENTAGE, _percentage_claims),
     (ClaimType.PHONE, lambda t: ((m, ("+" if m[0].startswith("+") else "") + re.sub(r"\D", "", m[0])) for m in re.finditer(r"(?<![\w+])\+?\d[\d\s().-]{5,}\d(?!\w)", t) if len(re.sub(r"\D", "", m[0])) >= 7)),
     (ClaimType.NUMBER, lambda t: ((m, normalize_number(m[0])) for m in re.finditer(r"(?<![\w.,])\d+(?:[.,]\d+)?(?![\w])", t))),
 )
@@ -294,7 +318,7 @@ def _numbers_of(claim: _Claim) -> str | None:
     if claim.claim_type is ClaimType.MONEY:
         return claim.normalized.split(" ", 1)[1]
     if claim.claim_type is ClaimType.PERCENTAGE:
-        return claim.normalized.rstrip("%")
+        return claim.normalized.rstrip("%").rsplit(" ", 1)[-1]
     return None
 
 
@@ -366,8 +390,16 @@ def check_draft_claims(
                 start=claim.start,
             )
         )
+    # An approved maximum discount ("up to 14%", supported by evidence) is not a discount promise: the discount
+    # wording around exactly that figure is what the evidence approves. Every other discount wording still fails.
+    approved_discounts = [
+        (f.start, f.start + len(f.extracted)) for f in findings
+        if f.supported and f.claim_type is ClaimType.PERCENTAGE and f.normalized.startswith("discount up to ")
+    ]
     for code, pattern in COMMITMENT_PATTERNS:
         for match in pattern.finditer(text):
+            if code == "DISCOUNT_PROMISE" and any(match.start() < end and start < match.end() for start, end in approved_discounts):
+                continue
             findings.append(
                 ClaimFinding(
                     claim_type=ClaimType.COMMITMENT,

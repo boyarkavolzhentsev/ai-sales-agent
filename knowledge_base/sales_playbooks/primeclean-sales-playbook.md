@@ -2,18 +2,18 @@
 source_id: primeclean-sales-playbook
 domain: SALES_PLAYBOOKS
 title: PrimeClean ApS — Sales playbook
-version: 1
+version: 2
 approval_status: APPROVED
 external_use: INTERNAL_ONLY
 approved_by: PrimeClean ApS
-approved_at: 2026-10-22T18:17:00+02:00
-effective_from: 2026-10-22T18:17:00+02:00
-review_by: 2027-04-22T18:17:00+02:00
+approved_at: 2026-11-02T09:00:00+01:00
+effective_from: 2026-11-02T09:00:00+01:00
+review_by: 2027-05-02T09:00:00+02:00
 locale: en
 supported_locales: [en, uk, ru, da]
 tags: [primeclean, denmark, cleaning]
 region: DK
-source_ref: user-provided-approved-material-2026-10-22
+source_ref: user-provided-approved-material-2026-10-22+primeclean-sent-mail-audit-2026
 ---
 
 # Sales Playbook
@@ -114,3 +114,30 @@ Preferred phrases include:
 - Cleanliness without unnecessary hassle
 
 Do not use unsupported claims about the lowest market price, rude language, pressure tactics, or promises not supported by approved knowledge.
+
+## Customer segments in PrimeClean's historical offers
+
+PrimeClean historical Sent-mail audit, 2026: the offers PrimeClean actually sent fall into three segments. Use them to choose discovery questions and the offer structure; they do not change what may be said to customers.
+
+PRIVATE
+- recurring home cleaning (apartments and houses);
+- move-in and move-out cleaning;
+- deep cleaning, including a start-up deep cleaning before recurring service.
+
+BUSINESS
+- offices;
+- commercial premises;
+- events and exhibition venues.
+
+CONSTRUCTION
+- final cleaning after construction;
+- cleaning after renovation;
+- construction-site cabin and container cleaning.
+
+In the audited period most offers were sent to private customers. Business and construction work was mostly agreed with formal service agreements.
+
+## Offer flow used in historical offers
+
+Inquiry, then a short call, customer photos or a non-binding site visit, then a written offer, then an agreement with a cleaning plan. See the outbound messaging guidance for reusable wording.
+
+Do not quote historical hourly rates, contract terms, guarantees or insurance statements automatically; they are held for operator review (see the internal pricing history, contract terms and claims under review).

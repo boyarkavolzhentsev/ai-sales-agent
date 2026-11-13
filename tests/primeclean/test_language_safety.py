@@ -85,7 +85,8 @@ REPLIES = TOPICS["price"]["reply"]
 
 
 @pytest.mark.parametrize("language", ["en", "uk", "ru", "da"])
-@pytest.mark.parametrize("topic", ["services", "price", "hourly", "after_hours", "years", *sorted(OBJECTIONS)])
+@pytest.mark.parametrize("topic", ["services", "price", "hourly", "after_hours", "years", "move_out", "tax_deduction", "fridge",
+                                   "oven", "window_in_plan", "electronics", "dishes", "rubbish", "promotion", *sorted(OBJECTIONS)])
 def test_every_approved_reply_passes_in_its_language(topic: str, language: str) -> None:
     assert reply_language_problem(TOPICS[topic]["reply"][language], language) is None
 
@@ -100,7 +101,7 @@ def test_an_obviously_wrong_language_is_caught(expected: str, written: str, prob
 
 
 @pytest.mark.parametrize("text,language", [
-    ("Дякуємо! PrimeClean ApS, CVR 50194199, www.primecleaning.dk — регулярне прибирання офісів.", "uk"),
+    ("Дякуємо! PrimeClean ApS, CVR 46279999, www.primecleaning.dk — регулярне прибирання офісів.", "uk"),
     ("Tak! PrimeClean ApS tilbyder office cleaning og vinduespudsning i Danmark, og vi hjælper gerne.", "da"),
     ("OK, PrimeClean ApS.", "uk"),
     ("Bonjour, nous pouvons nettoyer vos bureaux.", "fr"),

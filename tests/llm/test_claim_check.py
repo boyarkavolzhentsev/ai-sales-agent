@@ -188,3 +188,32 @@ def test_subject_is_checked_too() -> None:
 )
 def test_number_normalization_is_narrow(raw: str, normalized: str) -> None:
     assert normalize_number(raw) == normalized
+
+
+# ---- Discount figures keep their qualifier --------------------------------------------------------------------------------
+
+PROMO = evidence("ev-promo", "Promotion\n\nContact us within 24 hours and get up to 14% off.")
+
+
+@pytest.mark.parametrize("draft", ["Contact us within 24 hours and get up to 14% off.", "A discount of up to 14% applies if you reply within 24 hours.",
+                                   "Отримайте знижку до 14% протягом 24 годин.", "Получите скидку до 14% в течение 24 часов.",
+                                   "Få op til 14% rabat inden for 24 timer."])
+def test_an_approved_maximum_discount_passes_in_any_language(draft: str) -> None:
+    assert check_draft_claims("Offer", draft, (PROMO,)).passed
+
+
+@pytest.mark.parametrize("draft", ["Get 14% off.", "Get a fixed 14% discount.", "Get at least 14% off.", "Get up to 15% off.",
+                                   "Отримайте знижку 14%.", "Получите скидку 14%.", "Få 14% rabat."])
+def test_a_maximum_never_supports_a_fixed_minimum_or_other_discount(draft: str) -> None:
+    result = check_draft_claims("Offer", draft, (PROMO,))
+    assert not result.passed and any(f.normalized.startswith("discount") and not f.supported for f in result.findings)
+
+
+def test_a_percentage_outside_a_discount_sentence_is_unchanged() -> None:
+    finding = check_draft_claims("Offer", "Moms 25% is included.", (evidence("ev-vat", "VAT\n\nMoms 25% is included."),)).findings[0]
+    assert (finding.normalized, finding.supported) == ("25%", True)
+
+
+def test_discount_wording_without_an_approved_figure_is_still_a_promise() -> None:
+    for draft in ("Vi kan give jer en rabat.", "Можемо дати знижку до 14%.", "We can offer you a 14% discount."):
+        assert "DISCOUNT_PROMISE" in {f.normalized for f in check_draft_claims("Offer", draft, (PROMO,)).findings}, draft
