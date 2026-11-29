@@ -33,6 +33,7 @@ class Action(StrEnum):
     DNC = "d"  # terminal: asks for confirmation
     CONFIRM = "cf"
     CANCEL = "cx"
+    BACK = "bk"  # group mode: restore the lead's current card in place (target: the lead id; version unused)
 
 
 TOKEN_ACTIONS = frozenset({Action.CONFIRM, Action.CANCEL})

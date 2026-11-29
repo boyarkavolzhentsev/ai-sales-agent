@@ -85,7 +85,8 @@ class TelegramApi(Protocol):
     def get_me(self) -> BotIdentity: ...
     def get_updates(self, *, offset: int | None, limit: int, timeout: int) -> tuple[Update, ...]: ...
     def send_message(self, chat_id: int, text: str, *, buttons: tuple[tuple[tuple[str, str], ...], ...] = ()) -> SentMessage: ...
-    def edit_message_text(self, chat_id: int, message_id: int, text: str) -> None: ...
+    def edit_message_text(self, chat_id: int, message_id: int, text: str, *,
+                          buttons: tuple[tuple[tuple[str, str], ...], ...] = ()) -> None: ...
     def answer_callback_query(self, callback_id: str, text: str) -> None: ...
 
 
@@ -108,6 +109,10 @@ def parse_update(raw: dict[str, Any]) -> Update:
                       chat_type=chat.get("type"), callback_id=str(query.get("id")) if query.get("id") else None,
                       callback_data=data if isinstance(data, str) else None, message_id=_int(message.get("message_id")))
     return Update(update_id=update_id, kind="other")
+
+
+def _keyboard(buttons: tuple[tuple[tuple[str, str], ...], ...]) -> dict[str, Any]:
+    return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in row] for row in buttons]}
 
 
 def _required_int(value: object) -> int:
@@ -157,15 +162,20 @@ class TelegramClient:
     def send_message(self, chat_id: int, text: str, *, buttons: tuple[tuple[tuple[str, str], ...], ...] = ()) -> SentMessage:
         body: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
         if buttons:
-            body["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in row]
-                                                        for row in buttons]}
+            body["reply_markup"] = _keyboard(buttons)
         data = self._call("sendMessage", body)  # plain text: no parse_mode, so nothing in it is formatting
         with _shape(uncertain=True):  # Telegram said ok: the message most likely exists
             return SentMessage(message_id=_required_int(data["message_id"]))
 
-    def edit_message_text(self, chat_id: int, message_id: int, text: str) -> None:
-        self._call("editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text,
-                                       "disable_web_page_preview": True})
+    def edit_message_text(self, chat_id: int, message_id: int, text: str, *,
+                          buttons: tuple[tuple[tuple[str, str], ...], ...] = ()) -> None:
+        """Replaces the message's text. Without ``buttons`` the edited message has no
+        inline keyboard any more (Telegram drops a reply_markup that is not re-sent)."""
+        body: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text,
+                                "disable_web_page_preview": True}
+        if buttons:
+            body["reply_markup"] = _keyboard(buttons)
+        self._call("editMessageText", body)
 
     def answer_callback_query(self, callback_id: str, text: str) -> None:
         self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:200]})

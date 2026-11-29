@@ -34,9 +34,11 @@ is not selected is rejected with `PROVIDER_NOT_SELECTED`):
   `LLM_MAX_OUTPUT_TOKENS` (256-32768, default 4096).
 - **TELEGRAM**: the secret `TELEGRAM_BOT_TOKEN` (shape `<digits>:<token>`),
   `TELEGRAM_OPERATOR_CHAT_IDS` (comma-separated `<telegram user id>=<operator id>` pairs:
-  private chats only, where the chat id equals the user id; each operator id must be one
-  of `SALES_AGENT_OPERATOR_IDS`; one chat per operator), optional
-  `TELEGRAM_TIMEOUT_SECONDS` (bound of every Bot API call, 1-60, default 20).
+  who may act; each operator id must be one of `SALES_AGENT_OPERATOR_IDS`; one user per
+  operator), optional `TELEGRAM_OPERATOR_GROUP_ID` (group mode: the one shared review
+  group, a signed integer that must be negative; unset = private mode, where each user works
+  in their own private chat), optional `TELEGRAM_TIMEOUT_SECONDS` (bound of every Bot API
+  call, 1-60, default 20).
 - **LOCAL** knowledge: optional `KNOWLEDGE_DIR` (must be a directory; `knowledge-index`
   ingests it).
 - **OPENAI / GEMINI** embeddings: `EMBEDDINGS_MODEL` (the provider's embedding model id, e.g.
@@ -219,10 +221,54 @@ Messages are plain text (no parse mode); customer text is shown as an excerpt ma
 "untrusted", with control/bidi characters removed and long text truncated.
 
 **Who may act.** `TELEGRAM_OPERATOR_CHAT_IDS` maps numeric Telegram user ids to Stage 7
-operator ids (`<user id>=<operator id>`). Only private chats where the chat id is that user's
-id count; every update is then checked against `SALES_AGENT_OPERATOR_IDS` by Stage 7
-itself. Usernames and display names are never used. Anyone else gets "Not authorized."
-and no data; groups and channels get nothing.
+operator ids (`<user id>=<operator id>`); every action is then checked against
+`SALES_AGENT_OPERATOR_IDS` by Stage 7 itself. Usernames and display names are never used.
+Where operators act depends on the mode (exactly one is active):
+
+- **Private mode** (`TELEGRAM_OPERATOR_GROUP_ID` unset, the default): only private chats
+  where the chat id is that user's id count. Every operator gets every card in their own
+  chat. Anyone else gets "Not authorized." and no data; groups and channels get nothing.
+- **Group mode** (`TELEGRAM_OPERATOR_GROUP_ID` set): see below.
+
+### Shared review group (two or more operators)
+
+One private Telegram group is the only review surface: the bot and the configured
+operators are its members, and each card is posted **once**, to the group.
+
+- **Configuration.** `SALES_AGENT_TELEGRAM_OPERATOR_GROUP_ID=<group id>` (negative: Telegram
+  group and supergroup ids are), `SALES_AGENT_TELEGRAM_OPERATOR_CHAT_IDS=<user id>=<operator
+  id>,<user id>=<operator id>` (the allow-list of who may press buttons there) and both
+  operator ids in `SALES_AGENT_OPERATOR_IDS`.
+- **Who may act.** A button press counts only when it comes from exactly the configured
+  group **and** from a configured user id (then Stage 7 checks the operator id). A press in
+  any other group, in a private chat, or by any other group member is refused with a popup
+  only that person sees; nothing is posted to the group. Ordinary group messages get no
+  response; `/queue`, `/status` and `/help` from an operator are answered in the group.
+- **One approval is enough.** There is no quorum: the other operator is a peer reviewer,
+  not a second approver. **The first valid decision wins**: approve and reject are Stage 7
+  commands bound to the draft version and content hash, in one IMMEDIATE transaction, so of
+  two presses only the first changes anything. A later press by either operator is refused
+  with the popup "Already approved by `<operator id>`." (or "rejected"), read from the audit
+  trail; it changes nothing, writes no decision and sends nothing. An approved draft is
+  still dispatched exactly once, by the normal dispatch step.
+- **The card shows the outcome.** A decision edits the group card to `APPROVED — by
+  <operator id>` (or `REJECTED — by ...`) with no buttons left; no extra message is posted.
+  The reject-reason picker, the LOST picker and the WON/LOST/do-not-contact confirmations
+  replace the card in place (with *Back* / *Cancel* restoring the current card). A press on
+  a card whose item changed only gets a popup: the card is not rewritten, and a changed
+  item gets a fresh card.
+- **Audit.** Each decision's audit event names the operator id (as always) and, for
+  Telegram, `actor_ref` = `telegram-user:<numeric user id>`; no other Telegram profile data.
+- **Data visibility.** Every member of the group reads every card, including the customer's
+  contact and message. Keep the group private, with only the bot and the operators in it,
+  no invite link, and turn off *Allow Groups* for the bot in @BotFather once it was added
+  (so it cannot be added elsewhere).
+- **Group id changes.** When Telegram upgrades a group to a supergroup, its id changes. The
+  new id is never trusted automatically: every press there is refused and cards keep going
+  to the configured id (which Telegram then refuses) until `TELEGRAM_OPERATOR_GROUP_ID` is
+  updated.
+- **Bot privacy mode can stay on.** Button presses always reach the bot, and so do commands
+  addressed to it (`/queue@<bot username>`). No operator needs to `/start` the bot privately.
 
 **`python -m app.runtime operator-sync`** (one bounded pass, no loop):
 1. reads at most the worker batch limit of updates after the stored cursor (short poll);
@@ -231,8 +277,8 @@ and no data; groups and channels get nothing.
 3. moves the cursor past each update after it was handled. An update that fails is
    recorded (update id, kind, error code: never its content) and skipped;
 4. sends new review cards from the Stage 14 operator queue (and recovery items that need a
-   human): one card per operator chat and plan version, never repeated; a rate limit ends
-   the pass and the next pass continues.
+   human): one card per operator chat (private mode) or one card in the group (group mode)
+   per plan version, never repeated; a rate limit ends the pass and the next pass continues.
 Exit code 4 when Telegram could not be read. Run it from a scheduler as often as you like;
 concurrent passes are safe.
 
@@ -288,6 +334,21 @@ Nothing below runs in the test suite; it contacts Telegram only when you run it.
    "Already handled." or "changed since the card was sent" without a second change.
 8. From another Telegram account (or a group) the bot must answer "Not authorized." or
    nothing at all.
+
+**Group mode instead** (two operators, one shared group):
+
+1. Create a private group; add the bot and both operators (nobody else). In @BotFather set
+   *Allow Groups* off afterwards, and do not create an invite link.
+2. Find the group id and both numeric user ids (e.g. have each operator post one message
+   in the group and read them with a single `getUpdates` call before `operator-sync` runs;
+   the group id is negative, a supergroup's starts with `-100`).
+3. Set `SALES_AGENT_TELEGRAM_OPERATOR_GROUP_ID=<group id>`,
+   `SALES_AGENT_TELEGRAM_OPERATOR_CHAT_IDS=<user 1>=<operator 1>,<user 2>=<operator 2>` and
+   both operator ids in `SALES_AGENT_OPERATOR_IDS`; `provider-status` must be valid.
+4. With a pending test draft, `operator-sync` posts exactly one card to the group; both
+   operators see it. One presses *Approve*, then `operator-sync`: the card now reads
+   `APPROVED — by <operator id>` without buttons. A press by anyone else, or a second press,
+   only shows a popup and changes nothing.
 
 ## LLM providers (Stage 18)
 

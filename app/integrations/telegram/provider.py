@@ -38,4 +38,4 @@ def build_telegram(config: OperatorChannelConfig, secrets: TelegramSecrets, *,
     api = api_factory(secrets.bot_token, config.timeout_seconds)
     bot = api.get_me()
     return TelegramAdapters(api=api, bot=bot, authenticator=TelegramOperatorAuthenticator(
-        {operator.chat_id: operator.operator_id for operator in config.operators}))
+        {operator.chat_id: operator.operator_id for operator in config.operators}, group_id=config.group_id))

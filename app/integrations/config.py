@@ -51,8 +51,9 @@ class LLMProviderConfig(CoreModel):
 
 
 class TelegramOperator(CoreModel):
-    """One authorized operator: the numeric Telegram user id of a private chat (where the
-    chat id equals the user id) and the Stage 7 operator id it acts as."""
+    """One authorized operator: the numeric Telegram user id and the Stage 7 operator id it
+    acts as. In private mode it is also that operator's chat (a private chat id equals the
+    user id); in group mode it is only who may act inside the configured group."""
 
     chat_id: PositiveInt
     operator_id: NonEmptyStr
@@ -60,8 +61,12 @@ class TelegramOperator(CoreModel):
 
 class OperatorChannelConfig(CoreModel):
     provider: OperatorProviderId = OperatorProviderId.NONE
-    # The only Telegram identities that may act as operators (private chats only).
+    # The only Telegram identities that may act as operators.
     operators: tuple[TelegramOperator, ...] = ()
+    # Group mode: the one shared review group (Telegram group and supergroup ids are
+    # negative). When set, cards go only there and only actions taken there count; when
+    # None, each operator works in their own private chat.
+    group_id: Annotated[int, Field(lt=0)] | None = None
     # Bound of every Telegram Bot API call.
     timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 20
 
@@ -121,5 +126,8 @@ class IntegrationConfig(CoreModel):
         """Identifies the deployment's provider configuration. Built from non-secret
         settings only: rotating a key or token does not change it, and nothing secret can
         be recovered from it (secrets are never part of this model)."""
-        text = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        data = self.model_dump(mode="json")
+        if data["operator"]["group_id"] is None:  # private mode: the fingerprint it always had
+            del data["operator"]["group_id"]
+        text = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return FINGERPRINT_PREFIX + hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]

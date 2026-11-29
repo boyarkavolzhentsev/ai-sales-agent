@@ -132,12 +132,23 @@ Never commit the token or client file (`.gitignore` covers `.local/`, `token*.js
 ## 6. Telegram setup
 
 1. Create a bot with @BotFather; set `SALES_AGENT_TELEGRAM_BOT_TOKEN`.
-2. Each operator opens a **private** chat with the bot. Map their numeric Telegram user id to
-   an operator id: `SALES_AGENT_TELEGRAM_OPERATOR_CHAT_IDS=<user id>=<operator id>,...`; every
-   operator id must be in `SALES_AGENT_OPERATOR_IDS`. No usernames, no groups: anything else is
-   answered "Not authorized." or ignored.
+2. Map each operator's numeric Telegram user id to an operator id:
+   `SALES_AGENT_TELEGRAM_OPERATOR_CHAT_IDS=<user id>=<operator id>,...`; every operator id must
+   be in `SALES_AGENT_OPERATOR_IDS`. No usernames or display names. Then choose one mode:
+   - **Private mode** (default, `SALES_AGENT_TELEGRAM_OPERATOR_GROUP_ID` unset): each operator
+     opens a **private** chat with the bot and gets every card there. Groups are ignored.
+   - **Group mode** (recommended for two or more operators): one private group containing only
+     the bot and the operators; `SALES_AGENT_TELEGRAM_OPERATOR_GROUP_ID=<group id>` (negative).
+     Each card is posted once, to the group; only presses in that group by a mapped user count
+     (popups, never group messages, for everyone else); private chats are refused. **One
+     operator's approval is enough** and **the first valid decision wins**: the card is edited
+     to `APPROVED — by <operator id>` / `REJECTED — by <operator id>`, and a later press gets
+     "Already approved by ..." and changes nothing. Every group member sees customer data on
+     the cards: keep the group to the bot and the operators, no invite link, and turn off
+     *Allow Groups* in @BotFather after adding the bot. If Telegram migrates the group to a
+     supergroup (new id), presses fail closed until the variable is updated.
 3. `operator-sync` handles operator commands/buttons and sends new review cards; `/status` in
-   the chat shows a safe summary.
+   the chat (or the group) shows a safe summary. Details: `docs/integrations.md`.
 
 ## 7. LLM and embeddings
 

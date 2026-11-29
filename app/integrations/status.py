@@ -62,7 +62,7 @@ VARIABLES: dict[tuple[str, str], str] = {
     ("llm", "provider"): "LLM_PROVIDER", ("llm", "model"): "LLM_MODEL", ("llm", "timeout_seconds"): "LLM_TIMEOUT_SECONDS",
     ("llm", "max_output_tokens"): "LLM_MAX_OUTPUT_TOKENS",
     ("operator", "provider"): "OPERATOR_PROVIDER", ("operator", "operators"): "TELEGRAM_OPERATOR_CHAT_IDS",
-    ("operator", "timeout_seconds"): "TELEGRAM_TIMEOUT_SECONDS",
+    ("operator", "timeout_seconds"): "TELEGRAM_TIMEOUT_SECONDS", ("operator", "group_id"): "TELEGRAM_OPERATOR_GROUP_ID",
     ("knowledge", "provider"): "KNOWLEDGE_PROVIDER", ("knowledge", "directory"): "KNOWLEDGE_DIR",
     ("embeddings", "provider"): "EMBEDDINGS_PROVIDER", ("embeddings", "model"): "EMBEDDINGS_MODEL",
     ("embeddings", "dimensions"): "EMBEDDINGS_DIMENSIONS", ("embeddings", "timeout_seconds"): "EMBEDDINGS_TIMEOUT_SECONDS",
@@ -295,7 +295,8 @@ def _operator(config: IntegrationConfig, secrets: ProviderSecrets, operator_ids:
         problems.append(_problem(P.OPERATOR_CHANNEL, C.MISSING_SETTING, "TELEGRAM_OPERATOR_CHAT_IDS"))
     elif (len(set(chats)) != len(chats) or len(set(names)) != len(names)
           or (operator_ids and not set(names) <= set(operator_ids))):
-        # One private chat per operator, one operator per chat, and only Stage 7 operators.
+        # One Telegram user per operator, one operator per user, and only Stage 7 operators.
+        # (TELEGRAM_OPERATOR_GROUP_ID's sign and shape are checked when it is parsed.)
         problems.append(_problem(P.OPERATOR_CHANNEL, C.INVALID_PROVIDER_CONFIG, "TELEGRAM_OPERATOR_CHAT_IDS"))
 
 

@@ -28,6 +28,7 @@ class FakeTelegramApi:
     redeliver: list[Update] = field(default_factory=list)  # returned once even below the offset
     sent: list[Sent] = field(default_factory=list)
     edited: list[tuple[int, int, str]] = field(default_factory=list)
+    edited_buttons: list[tuple[tuple[tuple[str, str], ...], ...]] = field(default_factory=list)  # parallel to ``edited``
     answers: list[tuple[str, str]] = field(default_factory=list)
     fail: dict[str, TelegramError] = field(default_factory=dict)  # method -> error on every call
     fail_once: dict[str, list[TelegramError]] = field(default_factory=dict)
@@ -105,9 +106,14 @@ class FakeTelegramApi:
             self.sent.append(Sent(chat_id, text, buttons, self._next_message))
             return SentMessage(message_id=self._next_message)
 
-    def edit_message_text(self, chat_id: int, message_id: int, text: str) -> None:
+    def edit_message_text(self, chat_id: int, message_id: int, text: str, *,
+                          buttons: tuple[tuple[tuple[str, str], ...], ...] = ()) -> None:
         self._check("edit_message_text")
-        self.edited.append((chat_id, message_id, text))
+        assert len(text) <= 4096, "Telegram would refuse this edit"
+        assert all(len(data.encode()) <= 64 for row in buttons for _, data in row), "callback data over 64 bytes"
+        with self._lock:
+            self.edited.append((chat_id, message_id, text))
+            self.edited_buttons.append(buttons)
 
     def answer_callback_query(self, callback_id: str, text: str) -> None:
         self._check("answer_callback_query")

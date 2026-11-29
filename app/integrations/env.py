@@ -35,6 +35,9 @@ _INTEGERS = frozenset({"GMAIL_POLL_INTERVAL_SECONDS", "GMAIL_TIMEOUT_SECONDS", "
                        "TELEGRAM_TIMEOUT_SECONDS", "EMBEDDINGS_TIMEOUT_SECONDS", "EMBEDDINGS_DIMENSIONS",
                        "WEBSITE_TIMEOUT_SECONDS"})
 _BOOLEANS = frozenset({"WEBSITE_ALLOW_INTERNAL_CALLBACK"})
+# Signed decimal integers (ASCII digits, optional leading minus): Telegram group ids are negative.
+_SIGNED_INTEGERS = frozenset({"TELEGRAM_OPERATOR_GROUP_ID"})
+_SIGNED = re.compile(r"^-?[0-9]{1,19}$")
 # Plain decimal fractions only ("0.3", "0.35"): no exponent, sign, NaN or infinity.
 _FRACTIONS = frozenset({"EMBEDDINGS_MIN_SIMILARITY"})
 _FRACTION = re.compile(r"^(0|1)?\.\d{1,6}$|^[01]$")
@@ -97,6 +100,8 @@ def _value(variable: str, text: str) -> object | None:
         return text.upper()
     if variable in _INTEGERS:
         return int(text) if text.isdigit() else None
+    if variable in _SIGNED_INTEGERS:
+        return int(text) if _SIGNED.fullmatch(text) else None
     if variable in _FRACTIONS:
         return float(text) if _FRACTION.fullmatch(text) else None
     if variable in _BOOLEANS:

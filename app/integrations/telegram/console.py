@@ -1,10 +1,23 @@
 """The Telegram operator console: turns verified updates into existing Stage 7 commands,
 and Stage 14 operator-queue items into review cards. No business rule lives here.
 
+Two modes, never both:
+- private mode (no group configured): each operator works in their own private chat and
+  receives every card there; a group or channel is never answered with business data;
+- group mode (``TELEGRAM_OPERATOR_GROUP_ID``): one shared review group is the only review
+  surface. Each card is sent once, to the group. Only actions taken in that group count
+  (any other group, and every private chat, is refused); an action needs a configured
+  operator's Telegram user id. Nothing but cards is written into the group: a decision
+  edits its card ("APPROVED — by <operator id>", no buttons left), pickers and
+  confirmations replace the card in place, and every other answer (a refusal, "Already
+  approved by ...", an unauthorized press) is a callback popup seen only by the presser.
+  Ordinary group messages get no response.
+
 Every update:
-1. only private chats; a group or channel is never answered with business data;
-2. the Telegram identity (user id == chat id, configured) becomes a Stage 7 credential and
-   Stage 7 ``authorize`` must accept it; anyone else gets a generic "Not authorized.";
+1. only the review chat(s) of the mode;
+2. the Telegram identity (a configured user id, in a chat the mode allows) becomes a Stage
+   7 credential and Stage 7 ``authorize`` must accept it; anyone else is refused ("Not
+   authorized."; in group mode as a popup only);
 3. a button press (callback data is attacker-controlled) is parsed strictly, the target is
    re-read from authoritative state, and the version on the button must still be current
    (else "changed"): an old card never executes against new state;
@@ -27,6 +40,8 @@ from datetime import datetime, timedelta
 from app.commercial.terms import term_row_id
 from app.core.enums import (
     Channel,
+    OutboundStatus,
+    RefKind,
     ConversationStatus,
     EscalationResolution,
     LeadStatus,
@@ -34,6 +49,7 @@ from app.core.enums import (
     ObjectionStatus,
     OutboundKind,
 )
+from app.core.models import EntityRef
 from app.inbound.models import stable_id
 from app.integrations.telegram.auth import TelegramOperatorAuthenticator, credential_for
 from app.integrations.telegram.callbacks import Action, Callback, decode, encode
@@ -68,7 +84,14 @@ from app.operator import (
     UpdateObjection,
 )
 from app.operator.models import EmailText, OperatorCredential
-from app.orchestration import ExecutionAction, ExecutionOwner, ExecutionQueue, SalesExecutionPlan, SalesOrchestrator
+from app.orchestration import (
+    ExecutionAction,
+    ExecutionOwner,
+    ExecutionQueue,
+    OrchestrationNotFoundError,
+    SalesExecutionPlan,
+    SalesOrchestrator,
+)
 from app.persistence import (
     Clock,
     ConfirmationStatus,
@@ -106,6 +129,9 @@ class Reply:
     ack: str
     buttons: Buttons = ()
     close_card: bool = False  # the card's buttons no longer apply
+    status: str | None = None  # group mode: the decision shown on the card ("APPROVED — by ...")
+    back_to: str | None = None  # group mode: the lead whose card a picker can be backed out to
+    restore: str | None = None  # group mode: re-show this lead's current card instead of closing it
 
 
 class TelegramConsole:
@@ -127,10 +153,16 @@ class TelegramConsole:
 
     # ---- Updates --------------------------------------------------------------------------
 
+    @property
+    def _group(self) -> int | None:
+        return self._operators.group_id
+
     def handle(self, update: Update) -> str:
         """The outcome code (for reporting); never raises for a domain or Telegram outcome."""
         if update.kind == "other":
             return "IGNORED_UNSUPPORTED"
+        if self._group is not None:
+            return self._handle_in_group_mode(update)
         if update.chat_type != "private":
             if update.kind == "callback_query" and update.callback_id:
                 self._ack(update.callback_id, "Not permitted here.")
@@ -148,10 +180,39 @@ class TelegramConsole:
             return self._command(update, credential)
         return self._callback(update, credential, operator)
 
+    def _handle_in_group_mode(self, update: Update) -> str:
+        """Only the configured group counts; nothing but a popup ever answers a refusal."""
+        if not self._operators.is_review_chat(update.chat_id, update.chat_type):
+            # A private chat, another group, or this group under a new (migrated) id: fail closed.
+            if update.kind == "callback_query" and update.callback_id:
+                self._ack(update.callback_id, "Not permitted here.")
+            return "IGNORED_NOT_REVIEW_GROUP"
+        operator = self._operator(update)
+        if update.kind == "message":
+            if not _command_word(update.text).startswith("/"):
+                return "IGNORED_GROUP_MESSAGE"  # ordinary conversation between people: never answered
+            if operator is None:
+                return "UNAUTHORIZED"  # silently: no group noise
+        elif operator is None:
+            if update.callback_id:
+                self._ack(update.callback_id, "Not authorized.")
+            return "UNAUTHORIZED"
+        assert update.chat_id is not None and update.user_id is not None
+        credential = credential_for(update.user_id, update.chat_id)
+        if update.kind == "message":
+            return self._command(update, credential)
+        return self._callback(update, credential, operator)  # type: ignore[arg-type]
+
     def failed(self, update: Update) -> None:
         """Best effort, after an update could not be handled: tell an authorized operator
-        (private chat only) without any detail. Never raises."""
+        (private chat only; in group mode a popup on a button press) without any detail.
+        Never raises."""
         try:
+            if self._group is not None:
+                if (update.kind == "callback_query" and update.callback_id
+                        and self._operators.is_review_chat(update.chat_id, update.chat_type) and self._operator(update)):
+                    self._ack(update.callback_id, "Could not complete. Check /queue before trying again.")
+                return
             if update.chat_type != "private" or self._operator(update) is None:
                 return
             assert update.chat_id is not None
@@ -172,7 +233,7 @@ class TelegramConsole:
 
     def _command(self, update: Update, credential: OperatorCredential) -> str:
         assert update.chat_id is not None
-        word = (update.text or "").strip().split(" ", 1)[0].split("@", 1)[0].lower()
+        word = _command_word(update.text)
         if word in ("/start", "/help"):
             self._send(update.chat_id, "You are authorized as an operator.\n\n" + HELP if word == "/start" else HELP)
         elif word == "/status":
@@ -195,8 +256,14 @@ class TelegramConsole:
         except StaleCommandError:
             reply, outcome = Reply("This item changed since the card was sent. A fresh card will follow if it still needs you.",
                                    "Changed meanwhile", close_card=True), "STALE"
+            if self._group is not None and (decided := self._decided(callback)) is not None:
+                # A late click on a card another operator (or this one) already decided: say
+                # who decided, change nothing, leave the already-edited card alone.
+                reply, outcome = Reply(decided, decided), "ALREADY_DECIDED"
         except CommandCollisionError:
             reply, outcome = Reply("Already handled.", "Already handled", close_card=True), "ALREADY_HANDLED"
+            if self._group is not None and (decided := self._decided(callback)) is not None:
+                reply, outcome = Reply(decided, decided), "ALREADY_DECIDED"
         except CommandRejectedError as exc:
             codes = ", ".join(code.value for code in exc.codes)
             reply, outcome = Reply(f"Not allowed now ({codes}).", "Not allowed now"), "REJECTED"
@@ -205,11 +272,64 @@ class TelegramConsole:
         except OperatorUnauthorizedError:
             reply, outcome = Reply("Not authorized.", "Not authorized"), "UNAUTHORIZED"
         # Business work (if any) is committed: only now is Telegram told. Failures here are UI only.
+        if self._group is not None:
+            self._present_in_group(update, reply, outcome, operator, credential)
+            return outcome
         self._ack(update.callback_id, reply.ack)
         if reply.close_card and update.message_id is not None:
             self._close(update.chat_id, update.message_id, reply.ack)
         self._send(update.chat_id, reply.text, reply.buttons)
         return outcome
+
+    def _present_in_group(self, update: Update, reply: Reply, outcome: str, operator: str,
+                          credential: OperatorCredential) -> None:
+        """The shared card is the only thing written: edited to the decision, to a picker or
+        confirmation, or back to the current card. Everything else is a popup."""
+        assert update.chat_id is not None and update.callback_id is not None
+        card = update.message_id
+        if outcome != "ACTION" or card is None:
+            self._ack(update.callback_id, reply.text if outcome in ("ALREADY_DECIDED", "REJECTED") else reply.ack)
+            # A stale or already-handled press never rewrites the shared card: it may already
+            # show who decided, and a changed item gets a fresh card of its own.
+            if outcome == "NOT_FOUND" and card is not None:
+                self._close(update.chat_id, card, reply.ack)  # the item is gone: the card no longer applies
+            return
+        self._ack(update.callback_id, reply.ack)
+        if reply.restore is not None:
+            self._restore(update.chat_id, card, reply.restore, credential, note=reply.text)
+        elif reply.buttons:
+            rows = reply.buttons
+            if reply.back_to is not None:
+                rows = (*rows, (("Back", encode(Action.BACK, reply.back_to, 0)),))
+            self._edit(update.chat_id, card, reply.text, rows)
+        elif reply.close_card:
+            self._edit(update.chat_id, card, f"{reply.status or reply.ack.upper()} — by {operator}\n{reply.text}")
+        # else: nothing on the card changes (a refusal was already shown as the popup)
+
+    def _restore(self, chat_id: int, message_id: int, lead_id: str, credential: OperatorCredential, *, note: str) -> None:
+        """Group mode: put the lead's current card (fresh state, fresh buttons) back in place."""
+        try:
+            text, buttons = self.card(self._orchestrator.plan(lead_id), credential)
+        except (OperatorNotFoundError, OperatorUnauthorizedError, OrchestrationNotFoundError):
+            self._close(chat_id, message_id, note)
+            return
+        self._edit(chat_id, message_id, text, buttons)
+
+    def _decided(self, cb: Callback | None) -> str | None:
+        """For a draft that an operator already approved or rejected: who did (from the audit
+        trail of the operator command that decided it), else None. Read-only."""
+        if cb is None or cb.action not in (Action.APPROVE_DRAFT, Action.REJECT_DRAFT, Action.REJECT_DRAFT_REASON):
+            return None
+        with self._db.transaction() as uow:
+            outbound = uow.outbound.get(cb.target)
+            if outbound is None or outbound.status in (OutboundStatus.DRAFTED, OutboundStatus.PENDING_REVIEW, OutboundStatus.HELD):
+                return None  # still undecided (or not a draft): not a late click
+            events = uow.audit.list_for_subject(EntityRef(kind=RefKind.OUTBOUND_MESSAGE, id=cb.target))
+        decisions = [e for e in events if e.event_type in _DECISIONS]
+        if not decisions:
+            return None
+        last = max(decisions, key=lambda e: (e.occurred_at, e.event_id))
+        return f"Already {_DECISIONS[last.event_type]} by {last.actor.id}."
 
     # ---- Actions ------------------------------------------------------------------------------------
 
@@ -226,18 +346,20 @@ class TelegramConsole:
             if act is Action.REJECT_DRAFT:
                 rows = tuple((((reason.value.replace("_", " ").title(), encode(Action.REJECT_DRAFT_REASON, cb.target, cb.version, i)),)
                               for i, reason in enumerate(REJECT_REASONS)))
-                return Reply("Why is the draft rejected?", "Choose a reason", rows)
+                return Reply("Why is the draft rejected?", "Choose a reason", rows,
+                             back_to=draft.lead.lead_id if draft.lead is not None else None)
             if act is Action.APPROVE_DRAFT:
                 if draft.lead is None:
                     raise OperatorNotFoundError("lead")
                 ops.approve_draft(credential, ApproveDraft(**ids, outbound_id=cb.target, draft_id=draft.draft_id,
                                                            content_hash=draft.content_hash, expected_outbound_version=draft.version,
                                                            expected_lead_version=draft.lead.version))
-                return Reply("Draft approved. It is sent only by the normal dispatch step.", "Approved", close_card=True)
+                return Reply("Draft approved. It is sent only by the normal dispatch step.", "Approved", close_card=True,
+                             status="APPROVED")
             reason = _pick(REJECT_REASONS, cb.argument)
             ops.reject_draft(credential, RejectDraft(**ids, outbound_id=cb.target, draft_id=draft.draft_id,
                                                      expected_outbound_version=draft.version, reason=reason))
-            return Reply(f"Draft rejected ({reason.value}).", "Rejected", close_card=True)
+            return Reply(f"Draft rejected ({reason.value}).", "Rejected", close_card=True, status="REJECTED")
         if act in (Action.RESOLVE_NO_ACTION, Action.RESOLVE_REPLIED):
             escalation = ops.get_escalation(credential, cb.target)
             self._same(escalation.version, cb.version)
@@ -312,7 +434,7 @@ class TelegramConsole:
             if act is Action.LOST:
                 rows = tuple((((reason.value.replace("_", " ").title(), encode(Action.LOST_REASON, cb.target, cb.version, i)),)
                               for i, reason in enumerate(LOST_REASONS)))
-                return Reply("Why is the lead lost?", "Choose a reason", rows)
+                return Reply("Why is the lead lost?", "Choose a reason", rows, back_to=cb.target)
             argument = _pick(LOST_REASONS, cb.argument).value if act is Action.LOST_REASON else None
             terminal = {Action.WON: "WON", Action.LOST_REASON: "LOST", Action.DNC: "DNC"}[act]
             token = self._confirmation(update, operator, terminal, cb.target, lead.version, argument)
@@ -322,6 +444,9 @@ class TelegramConsole:
                          ((("Confirm", encode(Action.CONFIRM, token)), ("Cancel", encode(Action.CANCEL, token))),))
         if act in (Action.CONFIRM, Action.CANCEL):
             return self._confirm(update, cb, credential, operator)
+        if act is Action.BACK and self._group is not None:
+            self._ops.get_lead(credential, cb.target)  # authorizes, and the lead must exist
+            return Reply("This card is closed.", "Back", restore=cb.target)
         raise OperatorNotFoundError("action")
 
     def _recorded(self, command_id: str) -> bool:
@@ -364,13 +489,16 @@ class TelegramConsole:
         command_id = stable_id("tgc", pending.confirmation_id)
         if pending.status is not ConfirmationStatus.PENDING or self._recorded(command_id):
             self._finish(pending, ConfirmationStatus.USED, now)  # no-op unless the crash fell between the two
+            if self._group is not None:
+                raise CommandCollisionError(command_id)  # a popup: the shared card already shows the outcome
             return Reply("Already handled.", "Already handled", close_card=True)
         if cb.action is Action.CANCEL:
             self._finish(pending, ConfirmationStatus.CANCELLED, now)
-            return Reply("Cancelled. Nothing changed.", "Cancelled", close_card=True)
+            return Reply("Cancelled. Nothing changed.", "Cancelled", close_card=True, restore=pending.target_id)
         if pending.expires_at <= now:
             self._finish(pending, ConfirmationStatus.CANCELLED, now)
-            return Reply("This confirmation expired. Start again from a fresh card.", "Expired", close_card=True)
+            return Reply("This confirmation expired. Start again from a fresh card.", "Expired", close_card=True,
+                         restore=pending.target_id)
         lead = self._ops.get_lead(credential, pending.target_id)
         if lead.version != pending.target_version:  # the lead changed after the operator decided
             self._finish(pending, ConfirmationStatus.CANCELLED, now)
@@ -384,7 +512,7 @@ class TelegramConsole:
         self._finish(pending, ConfirmationStatus.USED, now)
         done = {"WON": "Lead marked WON.", "LOST": f"Lead marked LOST ({pending.argument}).",
                 "DNC": "Contact is on do-not-contact; automation for it stopped."}[pending.action]
-        return Reply(done, "Done", close_card=True)
+        return Reply(done, "Done", close_card=True, status={"WON": "WON", "LOST": "LOST", "DNC": "DO NOT CONTACT"}[pending.action])
 
     def _terminal(self, pending: OperatorConfirmation, ids: dict[str, str], credential: OperatorCredential) -> None:
         lead_id, version = pending.target_id, pending.target_version
@@ -446,8 +574,8 @@ class TelegramConsole:
            resent automatically: no duplicate card; the operator still has /queue."""
         sent = failed = 0
         plans = self.operator_plans(limit)
-        for chat_id in sorted(self._operators_by_chat()):
-            credential = credential_for(chat_id, chat_id)
+        for chat_id in self._operators.destinations():  # group mode: the group alone, so one card per plan
+            credential = self._card_reader(chat_id)
             for plan in plans:
                 if sent + failed >= limit:
                     return sent, failed, None
@@ -475,8 +603,13 @@ class TelegramConsole:
                 self._settle(key, claim, NotificationStatus.SENT, message_id=message.message_id)
         return sent, failed, None
 
-    def _operators_by_chat(self) -> dict[int, str]:
-        return self._operators.configured()
+    def _card_reader(self, chat_id: int) -> OperatorCredential:
+        """Whose read access renders a card for this destination: the chat's own operator
+        (private mode) or, for the shared group, a configured operator acting in it. Cards
+        are read-only; every button press is authorized again as whoever pressed it."""
+        if self._group is None:
+            return credential_for(chat_id, chat_id)
+        return credential_for(min(self._operators.configured()), chat_id)
 
     def _claim(self, key: str, chat_id: int, plan: SalesExecutionPlan) -> str | None:
         """The claim token if this worker now owns delivery of the card, else None."""
@@ -626,6 +759,21 @@ class TelegramConsole:
             self._api.edit_message_text(chat_id, message_id, f"[{note}] This card is closed.")
         except TelegramError:
             pass
+
+    def _edit(self, chat_id: int, message_id: int, text: str, buttons: Buttons = ()) -> None:
+        """Replace a card in place (group mode). No buttons: the card has none left."""
+        try:
+            self._api.edit_message_text(chat_id, message_id, fit(text), buttons=buttons)
+        except TelegramError:
+            pass  # UI only: the business outcome (if any) is already committed
+
+
+_DECISIONS = {"OPERATOR_APPROVE_DRAFT": "approved", "OPERATOR_REJECT_DRAFT": "rejected"}
+
+
+def _command_word(text: str | None) -> str:
+    """The command of a message ("/queue@some_bot args" -> "/queue"), lower case."""
+    return (text or "").strip().split(" ", 1)[0].split("@", 1)[0].lower()
 
 
 def _visitor_lines(customer: EmailText) -> list[str]:

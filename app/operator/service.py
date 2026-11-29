@@ -538,6 +538,7 @@ class OperatorService:
         handler: Callable[[UnitOfWork, C, datetime, str], _Applied],
     ) -> CommandResult:
         operator_id = authorize(self._authenticator, self._config, credential)
+        actor_ref = _actor_reference(self._authenticator, credential)
         now = self._clock.now()
         payload_hash = command.payload_hash()
         with self._db.transaction() as uow:
@@ -575,7 +576,7 @@ class OperatorService:
                 disposition=applied.disposition,
                 reason_codes=applied.reason_codes,
             )
-            uow.audit.append(_command_event(outcome, applied))
+            uow.audit.append(_command_event(outcome, applied, actor_ref))
         return CommandResult(outcome=outcome)
 
     def _approve(self, uow: UnitOfWork, command: ApproveDraft, now: datetime, operator_id: str) -> _Applied:
@@ -1172,15 +1173,31 @@ def _outbound_state(outbound: OutboundMessage) -> JsonValue:
     return {"status": outbound.status.value, "draft_id": outbound.draft_id, "content_hash": outbound.content_hash}
 
 
-def _command_event(outcome: CommandOutcome, applied: _Applied) -> AuditEvent:
-    """The command's completion record. Holds IDs, versions, codes and the operator note;
-    never credentials or email bodies."""
+def _actor_reference(authenticator: object, credential: object) -> str | None:
+    """An optional, channel-specific audit reference to who acted (e.g. "telegram-user:<id>"),
+    from an authenticator that offers one. Never a credential; never fails the command."""
+    reference = getattr(authenticator, "reference", None)
+    if not callable(reference):
+        return None
+    try:
+        value = reference(credential)
+    except Exception:  # noqa: BLE001 - audit metadata only
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def _command_event(outcome: CommandOutcome, applied: _Applied, actor_ref: str | None = None) -> AuditEvent:
+    """The command's completion record. Holds IDs, versions, codes, the operator note and
+    (when the channel offers one) a safe reference to who acted; never credentials or
+    email bodies."""
     before: JsonObject = dict(applied.before)
     after: JsonObject = {
         "outcome": outcome.model_dump(mode="json"),
         "note": applied.note,
         "note_kind": NOTE_KIND if applied.note is not None else None,
     }
+    if actor_ref is not None:  # absent for channels without one: those events are unchanged
+        after["actor_ref"] = actor_ref
     event_type = f"OPERATOR_{outcome.kind.value}"
     payload: dict[str, JsonValue] = {"event_type": event_type, "before": before, "after": after}
     return AuditEvent(
