@@ -102,6 +102,7 @@ from app.persistence import (
 )
 
 PROVIDER = "telegram"
+VIEW_ONLY = "View-only operator: action not permitted."
 CONFIRMATION_TTL = timedelta(minutes=5)
 NOTIFICATION_LEASE = timedelta(minutes=2)  # covers rendering a card; a submitted card is never re-leased
 REJECT_REASONS = tuple(RejectReason)
@@ -138,12 +139,17 @@ class TelegramConsole:
     def __init__(self, *, db: Database, clock: Clock, api: TelegramApi, operators: TelegramOperatorAuthenticator,
                  authorize: Callable[[OperatorCredential], str], operator_service: OperatorService,
                  orchestrator: SalesOrchestrator, status: Callable[[], str], page_size: int = 10,
-                 worker_id: str = "local-worker", lease: timedelta = NOTIFICATION_LEASE) -> None:
+                 worker_id: str = "local-worker", lease: timedelta = NOTIFICATION_LEASE,
+                 authorize_decision: Callable[[OperatorCredential], str] | None = None) -> None:
+        """``authorize``: Stage 7 read authorization (who may use the console at all,
+        view-only operators included). ``authorize_decision``: Stage 7 decision
+        authorization, required before any button acts (default: ``authorize``)."""
         self._db = db
         self._clock = clock
         self._api = api
         self._operators = operators
         self._authorize = authorize
+        self._authorize_decision = authorize_decision or authorize
         self._ops = _Once(operator_service)
         self._orchestrator = orchestrator
         self._status = status
@@ -231,11 +237,21 @@ class TelegramConsole:
         except OperatorUnauthorizedError:
             return None
 
+    def _may_decide(self, credential: OperatorCredential) -> bool:
+        try:
+            self._authorize_decision(credential)
+        except OperatorUnauthorizedError:  # OperatorViewOnlyError included
+            return False
+        return True
+
     def _command(self, update: Update, credential: OperatorCredential) -> str:
+        """Text commands are read-only (/start, /help, /status, /queue): any operator who may
+        read, view-only operators included."""
         assert update.chat_id is not None
         word = _command_word(update.text)
         if word in ("/start", "/help"):
-            self._send(update.chat_id, "You are authorized as an operator.\n\n" + HELP if word == "/start" else HELP)
+            role = "an operator" if self._may_decide(credential) else "a view-only operator (you can read, not decide)"
+            self._send(update.chat_id, f"You are authorized as {role}.\n\n" + HELP if word == "/start" else HELP)
         elif word == "/status":
             self._send(update.chat_id, fit(self._status()))
         elif word == "/queue":
@@ -250,6 +266,13 @@ class TelegramConsole:
         if callback is None:
             self._ack(update.callback_id, "Unknown action.")
             return "INVALID_CALLBACK"
+        if not self._may_decide(credential):
+            # Every button starts or completes a decision (pickers and confirmations included).
+            # A view-only operator sees the shared card, but nothing runs, nothing is written
+            # and the card stays as it is: a popup only they see. The Stage 7 command would
+            # refuse them too (OperatorViewOnlyError), so this is not the only guard.
+            self._ack(update.callback_id, VIEW_ONLY)
+            return "VIEW_ONLY"
         try:
             reply = self._act(update, callback, credential, operator)
             outcome = "ACTION"

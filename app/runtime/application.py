@@ -297,7 +297,8 @@ class SalesAgentRuntime:
         """Configuration health only (local checks, no provider contact). Codes and
         variable names go into the error, never a value."""
         status = evaluate(self._config.integrations, self._config.secrets, mailboxes=self._config.mailboxes,
-                          operator_ids=self._config.operator_ids, production=self._config.mode is RuntimeMode.PRODUCTION)
+                          operator_ids=(*self._config.operator_ids, *self._config.view_only_operator_ids),
+                          production=self._config.mode is RuntimeMode.PRODUCTION)
         self._integrations = status
         if not status.valid:
             problems = [problem for provider in status.providers for problem in provider.problems]
@@ -400,11 +401,12 @@ class SalesAgentRuntime:
             return services
         from app.integrations.telegram.console import TelegramConsole
         from app.integrations.telegram.sync import OperatorChannelSync
-        from app.operator.auth import authorize
+        from app.operator.auth import authorize, authorize_read
 
         config, authenticator = self._config.operator_config(), self._adapters.authenticator
         console = TelegramConsole(db=self._db, clock=self._clock, api=channel.api, operators=channel.authenticator,
-                                  authorize=lambda credential: authorize(authenticator, config, credential),
+                                  authorize=lambda credential: authorize_read(authenticator, config, credential),
+                                  authorize_decision=lambda credential: authorize(authenticator, config, credential),
                                   operator_service=services.operator, orchestrator=services.orchestrator,
                                   status=self._status_text, page_size=10, worker_id=self._config.worker.worker_id)
         return replace(services, operator_channel=OperatorChannelSync(db=self._db, clock=self._clock, api=channel.api,

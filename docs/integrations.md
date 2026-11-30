@@ -221,14 +221,32 @@ Messages are plain text (no parse mode); customer text is shown as an excerpt ma
 "untrusted", with control/bidi characters removed and long text truncated.
 
 **Who may act.** `TELEGRAM_OPERATOR_CHAT_IDS` maps numeric Telegram user ids to Stage 7
-operator ids (`<user id>=<operator id>`); every action is then checked against
-`SALES_AGENT_OPERATOR_IDS` by Stage 7 itself. Usernames and display names are never used.
-Where operators act depends on the mode (exactly one is active):
+operator ids (`<user id>=<operator id>`); every action is then checked by Stage 7 itself
+against its roles (below). Usernames and display names are never used. Where operators act
+depends on the mode (exactly one is active):
 
 - **Private mode** (`TELEGRAM_OPERATOR_GROUP_ID` unset, the default): only private chats
   where the chat id is that user's id count. Every operator gets every card in their own
   chat. Anyone else gets "Not authorized." and no data; groups and channels get nothing.
 - **Group mode** (`TELEGRAM_OPERATOR_GROUP_ID` set): see below.
+
+**Roles.** Two disjoint Stage 7 lists, enforced in `app/operator` for every channel:
+
+| Role | Listed in | Reads (cards, `/queue`, `/status`, `/help`, `/start`) | Any button / state-changing command |
+|---|---|---|---|
+| Decision operator | `SALES_AGENT_OPERATOR_IDS` | yes | yes |
+| View-only operator | `SALES_AGENT_OPERATOR_VIEW_ONLY_IDS` (optional) | yes | **never** |
+| Anyone else | - | no | no |
+
+An id may not be in both lists. Every mapped Telegram user must be in one of them. The
+check sits below Telegram: `OperatorService` refuses every command from a view-only
+operator (`OperatorViewOnlyError`, a kind of `OperatorUnauthorizedError`) before anything is
+written, so no current or future channel can let an observer approve, reject, mark
+WON/LOST, put a contact on do-not-contact, resolve an escalation, change a commercial term,
+or unlock a dispatch. If the optional variable is missing or misspelled, the observer has no
+access at all, never decision rights. All text commands are read-only; every button starts
+or completes a decision (pickers and confirmations too), so every button needs a decision
+operator.
 
 ### Shared review group (two or more operators)
 
@@ -237,8 +255,17 @@ operators are its members, and each card is posted **once**, to the group.
 
 - **Configuration.** `SALES_AGENT_TELEGRAM_OPERATOR_GROUP_ID=<group id>` (negative: Telegram
   group and supergroup ids are), `SALES_AGENT_TELEGRAM_OPERATOR_CHAT_IDS=<user id>=<operator
-  id>,<user id>=<operator id>` (the allow-list of who may press buttons there) and both
-  operator ids in `SALES_AGENT_OPERATOR_IDS`.
+  id>,<user id>=<operator id>` (every operator in the group) and the decision operators'
+  ids in `SALES_AGENT_OPERATOR_IDS` (observers' in `SALES_AGENT_OPERATOR_VIEW_ONLY_IDS`).
+- **Three operators: two decide, one observes.** Example: `OPERATOR_IDS=op-1,op-2`,
+  `OPERATOR_VIEW_ONLY_IDS=op-3`, `TELEGRAM_OPERATOR_CHAT_IDS=<u1>=op-1,<u2>=op-2,<u3>=op-3`.
+  All three see the same cards, the customer message, the proposed reply, the card's status
+  and who decided, and may use `/queue`, `/status`, `/help`. Inline buttons on one shared
+  group message cannot be hidden per user, so the observer still sees *Approve*/*Reject*;
+  pressing any button only shows them the popup "View-only operator: action not
+  permitted." Nothing runs: no state change, no audit decision, no dispatch, no group
+  message, and the card is not rewritten. Either decision operator may decide alone (no
+  quorum, no 2-of-3).
 - **Who may act.** A button press counts only when it comes from exactly the configured
   group **and** from a configured user id (then Stage 7 checks the operator id). A press in
   any other group, in a private chat, or by any other group member is refused with a popup

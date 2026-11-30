@@ -74,7 +74,7 @@ from app.conversation.models import ConversationView
 from app.conversation.queries import conversation_view
 from app.inbound import stable_id
 from app.inbound.records import Events, ref
-from app.operator.auth import OperatorAuthenticator, authorize
+from app.operator.auth import OperatorAuthenticator, authorize, authorize_read
 from app.operator.errors import (
     CommandCollisionError,
     CommandRejectedError,
@@ -223,14 +223,14 @@ class OperatorService:
 
     def list_pending_drafts(self, credential: object) -> tuple[DraftSummary, ...]:
         """Reply drafts awaiting a human decision, by current status (never by history)."""
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             messages = [m for status in sorted(REVIEWABLE_STATUSES) for m in uow.outbound.list_by_status(status)]
         pending = sorted((m for m in messages if m.kind in REVIEWABLE_KINDS), key=lambda m: (m.created_at, m.outbound_id))
         return tuple(_draft_summary(m) for m in pending[: self._config.max_list_items])
 
     def get_draft(self, credential: object, outbound_id: str) -> DraftDetail:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         now = self._clock.now()
         with self._db.transaction() as uow:
             outbound = uow.outbound.get(outbound_id)
@@ -260,7 +260,7 @@ class OperatorService:
             )
 
     def list_open_escalations(self, credential: object) -> tuple[EscalationSummary, ...]:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             found = [e for status in OPEN_ESCALATION_STATUSES for e in uow.escalations.list_by_status(status)]
         found.sort(key=lambda e: (e.created_at, e.escalation_id))
@@ -273,7 +273,7 @@ class OperatorService:
         )
 
     def get_escalation(self, credential: object, escalation_id: str) -> EscalationDetail:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         now = self._clock.now()
         with self._db.transaction() as uow:
             escalation = uow.escalations.get(escalation_id)
@@ -311,7 +311,7 @@ class OperatorService:
             )
 
     def get_thread(self, credential: object, thread_id: str, limit: int | None = None) -> ThreadView:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         bound = min(limit or self._config.max_thread_messages, self._config.max_thread_messages)
         with self._db.transaction() as uow:
             thread = uow.threads.get(thread_id)
@@ -327,7 +327,7 @@ class OperatorService:
 
     def get_conversation(self, credential: object, conversation_id: str) -> ConversationView:
         """Conversation status next to the lead's (separate) pipeline stage, with its follow-ups."""
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             view = conversation_view(uow, conversation_id)
         if view is None:
@@ -335,7 +335,7 @@ class OperatorService:
         return view
 
     def get_lead(self, credential: object, lead_id: str) -> LeadView:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             view = self._lead_view(uow, lead_id, self._clock.now())
         if view is None:
@@ -395,7 +395,7 @@ class OperatorService:
     # ---- Campaign reads (Stage 10) -----------------------------------------------------------
 
     def get_campaign_stats(self, credential: object, campaign_id: str) -> CampaignStats:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             stats = campaign_stats(uow, campaign_id)
         if stats is None:
@@ -403,12 +403,12 @@ class OperatorService:
         return stats
 
     def list_campaign_members(self, credential: object, campaign_id: str) -> tuple[MemberView, ...]:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             return tuple(member_view(uow, m) for m in uow.campaign_members.list_by_campaign(campaign_id)[: self._config.max_list_items])
 
     def get_campaign_member(self, credential: object, member_id: str) -> MemberView:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             member = uow.campaign_members.get(member_id)
             if member is None:
@@ -418,7 +418,7 @@ class OperatorService:
     # ---- Sales pipeline (Stage 12) ------------------------------------------------------------
 
     def get_lead_pipeline(self, credential: object, lead_id: str) -> LeadPipelineView:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             found = lead_view(uow, lead_id, self._pipeline.profile, self._clock.now())
         if found is None:
@@ -426,12 +426,12 @@ class OperatorService:
         return found
 
     def list_pipeline(self, credential: object, which: PipelineQueue) -> tuple[LeadPipelineView, ...]:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             return queue(uow, which, self._pipeline.profile, self._clock.now(), self._config.max_list_items)
 
     def get_pipeline_metrics(self, credential: object) -> PipelineMetrics:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             return metrics(uow, self._pipeline.profile, self._clock.now(), self._pipeline.queue_limit)
 
@@ -465,7 +465,7 @@ class OperatorService:
     # ---- Commercial decisioning (Stage 13) --------------------------------------------------
 
     def get_commercial_view(self, credential: object, opportunity_id: str) -> CommercialView:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             opportunity = uow.opportunities.get(opportunity_id)
             if opportunity is None:
@@ -473,7 +473,7 @@ class OperatorService:
             return opportunity_view(uow, self._commercial.profile, opportunity, self._clock.now())
 
     def get_proposal_draft(self, credential: object, revision_id: str) -> ProposalDraft:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             revision = uow.proposal_revisions.get(revision_id)
             opportunity = uow.opportunities.get(revision.opportunity_id) if revision else None
@@ -483,12 +483,12 @@ class OperatorService:
             return build_proposal_draft(self._commercial.profile, commercial_gather(uow, opportunity, now), revision, now)
 
     def list_commercial(self, credential: object, which: CommercialQueue) -> tuple[CommercialView, ...]:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             return commercial_queue(uow, self._commercial.profile, which, self._clock.now(), self._config.max_list_items)
 
     def get_commercial_metrics(self, credential: object) -> CommercialMetrics:
-        authorize(self._authenticator, self._config, credential)
+        authorize_read(self._authenticator, self._config, credential)
         with self._db.transaction() as uow:
             return commercial_metrics(uow)
 

@@ -106,6 +106,9 @@ class RuntimeConfig(CoreModel):
     window: SendingWindow
     kill_switch: KillSwitchState
     operator_ids: Annotated[tuple[NonEmptyStr, ...], Field(min_length=1), AfterValidator(unique_items)]
+    # Operators who may only read (cards, queue, status); disjoint from ``operator_ids``,
+    # which alone may decide (approve, reject, every state-changing command).
+    view_only_operator_ids: Annotated[tuple[NonEmptyStr, ...], AfterValidator(unique_items)] = ()
     dispatch: DispatchSettings = DispatchSettings()
     follow_up: FollowUpSettings = FollowUpSettings()
     campaign: CampaignSettings = CampaignSettings()
@@ -125,6 +128,8 @@ class RuntimeConfig(CoreModel):
             raise ValueError("the sending window and the limits must use the same time zone")
         if self.commercial.knowledge_locale.split("-")[0] != self.languages.knowledge_locale.split("-")[0]:
             raise ValueError("the price catalog must read the knowledge language")
+        if set(self.view_only_operator_ids) & set(self.operator_ids):
+            raise ValueError("an operator id cannot be both decision-capable and view-only")
         return self
 
     # ---- The existing subsystem contracts, built from the shared values ------------------
@@ -135,7 +140,8 @@ class RuntimeConfig(CoreModel):
                              conversation_locales=self.languages.conversation_locales)
 
     def operator_config(self) -> OperatorConfig:
-        return OperatorConfig(authorized_operator_ids=self.operator_ids, sender=self.sender)
+        return OperatorConfig(authorized_operator_ids=self.operator_ids, view_only_operator_ids=self.view_only_operator_ids,
+                              sender=self.sender)
 
     def dispatch_config(self) -> DispatchConfig:
         return DispatchConfig(

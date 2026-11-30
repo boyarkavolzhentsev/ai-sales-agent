@@ -36,7 +36,7 @@ REQUIRED = (
     "MAX_FOLLOW_UPS_PER_CONTACT", "MIN_FOLLOW_UP_INTERVAL_HOURS", "KILL_SWITCH", "OPERATOR_IDS",
 )
 OPTIONAL = ("APP_ID", "CODE_VERSION", "KILL_SWITCH_REASON", "WORKER_ID", "BATCH_LIMIT", "POLICY_VERSION",
-            "WEB_HOST", "WEB_PORT", "WEB_DOCS_ENABLED", "KNOWLEDGE_LOCALE", "CONVERSATION_LOCALES",
+            "WEB_HOST", "WEB_PORT", "WEB_DOCS_ENABLED", "KNOWLEDGE_LOCALE", "CONVERSATION_LOCALES", "OPERATOR_VIEW_ONLY_IDS",
             *sorted(INTEGRATION_VARIABLES))
 _DAYS = {"MON": Weekday.MONDAY, "TUE": Weekday.TUESDAY, "WED": Weekday.WEDNESDAY, "THU": Weekday.THURSDAY,
          "FRI": Weekday.FRIDAY, "SAT": Weekday.SATURDAY, "SUN": Weekday.SUNDAY}
@@ -87,9 +87,14 @@ def load_config(environ: Mapping[str, str], *, now: datetime) -> RuntimeConfig:
         knowledge_locale=knowledge_locale,
         conversation_locales=_items(values.get("CONVERSATION_LOCALES", "")) or (knowledge_locale,),
     ))
+    operator_ids, view_only = _items(values["OPERATOR_IDS"]), _items(values.get("OPERATOR_VIEW_ONLY_IDS", ""))
+    if set(operator_ids) & set(view_only):  # names only: which ids overlap is not echoed
+        parser.fail("OPERATOR_VIEW_ONLY_IDS", "must not repeat an id of SALES_AGENT_OPERATOR_IDS")
+    if len(set(view_only)) != len(view_only):
+        parser.fail("OPERATOR_VIEW_ONLY_IDS", "duplicate ids")
     parsed = parse_integrations(values)
     integrations = evaluate(parsed.config, parsed.secrets, mailboxes=_items(values["MAILBOXES"]),
-                            operator_ids=_items(values["OPERATOR_IDS"]), extra=parsed.problems,
+                            operator_ids=(*operator_ids, *view_only), extra=parsed.problems,
                             production=mode is RuntimeMode.PRODUCTION)
     parser.errors += [problem for status in integrations.providers for problem in status.problems]
     if parser.errors or limits is None or window is None or worker is None or web is None or languages is None:
@@ -98,7 +103,7 @@ def load_config(environ: Mapping[str, str], *, now: datetime) -> RuntimeConfig:
         "mode": mode, "database_path": database_path, "limits": limits, "window": window, "worker": worker, "web": web,
         "languages": languages, "commercial": {"knowledge_locale": knowledge_locale},
         "sender": {"sender_name": values["SENDER_NAME"].strip(), "company_name": values["COMPANY_NAME"].strip()},
-        "mailboxes": _items(values["MAILBOXES"]), "operator_ids": _items(values["OPERATOR_IDS"]),
+        "mailboxes": _items(values["MAILBOXES"]), "operator_ids": operator_ids, "view_only_operator_ids": view_only,
         "kill_switch": {"enabled": kill_switch_on, "reason": reason, "changed_at": now, "changed_by": "environment"},
         "integrations": parsed.config, "secrets": parsed.secrets,
     }
@@ -194,5 +199,6 @@ def inspect_integrations(environ: Mapping[str, str]) -> IntegrationStatus:
     values = {key[len(PREFIX):]: value for key, value in environ.items() if key.startswith(PREFIX)}
     parsed = parse_integrations(values)
     return evaluate(parsed.config, parsed.secrets, mailboxes=_items(values.get("MAILBOXES", "")),
-                    operator_ids=_items(values.get("OPERATOR_IDS", "")), extra=parsed.problems,
+                    operator_ids=(*_items(values.get("OPERATOR_IDS", "")), *_items(values.get("OPERATOR_VIEW_ONLY_IDS", ""))),
+                    extra=parsed.problems,
                     production=values.get("MODE", "").strip().upper() == RuntimeMode.PRODUCTION.value)

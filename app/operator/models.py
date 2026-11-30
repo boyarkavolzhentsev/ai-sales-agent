@@ -52,16 +52,25 @@ OperatorNote = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 
 
 class OperatorConfig(CoreModel):
-    """``authorized_operator_ids`` is the allow-list checked after authentication."""
+    """``authorized_operator_ids`` is the allow-list checked after authentication: those
+    operators may read and decide. ``view_only_operator_ids`` (disjoint from it) may only
+    read; every state-changing command refuses them."""
 
     authorized_operator_ids: Annotated[
         tuple[NonEmptyStr, ...], Field(min_length=1), AfterValidator(unique_items)
     ]
+    view_only_operator_ids: Annotated[tuple[NonEmptyStr, ...], AfterValidator(unique_items)] = ()
     # Deterministic identity the composer was allowed to mention (claim-check trusted refs).
     sender: SenderIdentity
     max_thread_messages: Annotated[int, Field(ge=1, le=50)] = 20
     max_body_chars: Annotated[int, Field(ge=200, le=20_000)] = 4000
     max_list_items: Annotated[int, Field(ge=1, le=500)] = 100
+
+    @model_validator(mode="after")
+    def _check_roles(self) -> Self:
+        if set(self.view_only_operator_ids) & set(self.authorized_operator_ids):
+            raise ValueError("an operator id cannot be both decision-capable and view-only")
+        return self
 
 
 class OperatorCredential(CoreModel):

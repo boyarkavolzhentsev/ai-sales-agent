@@ -6,13 +6,14 @@ It never sends, creates send permits, reserves quota, calls providers or Telegra
 never writes to the knowledge base (enforced by tests).
 """
 
-from app.operator.auth import OperatorAuthenticator, authorize
+from app.operator.auth import OperatorAuthenticator, authorize, authorize_read
 from app.operator.errors import (
     CommandCollisionError,
     CommandRejectedError,
     OperatorError,
     OperatorNotFoundError,
     OperatorUnauthorizedError,
+    OperatorViewOnlyError,
     StaleCommandError,
 )
 from app.operator.models import (
@@ -132,6 +133,7 @@ __all__ = [
     "OperatorNotFoundError",
     "OperatorService",
     "OperatorUnauthorizedError",
+    "OperatorViewOnlyError",
     "PauseConversation",
     "RejectDraft",
     "RejectReason",
@@ -141,4 +143,5 @@ __all__ = [
     "TakeOwnership",
     "ThreadView",
     "authorize",
+    "authorize_read",
 ]

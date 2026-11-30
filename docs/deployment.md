@@ -133,8 +133,13 @@ Never commit the token or client file (`.gitignore` covers `.local/`, `token*.js
 
 1. Create a bot with @BotFather; set `SALES_AGENT_TELEGRAM_BOT_TOKEN`.
 2. Map each operator's numeric Telegram user id to an operator id:
-   `SALES_AGENT_TELEGRAM_OPERATOR_CHAT_IDS=<user id>=<operator id>,...`; every operator id must
-   be in `SALES_AGENT_OPERATOR_IDS`. No usernames or display names. Then choose one mode:
+   `SALES_AGENT_TELEGRAM_OPERATOR_CHAT_IDS=<user id>=<operator id>,...`. Decision operators
+   (approve, reject, every state change) are listed in `SALES_AGENT_OPERATOR_IDS`; optional
+   view-only operators (see cards, `/queue`, `/status`; never decide) in
+   `SALES_AGENT_OPERATOR_VIEW_ONLY_IDS`, disjoint from it. Every mapped id must be in one of
+   the two. No usernames or display names. A view-only operator who presses any button gets
+   only a popup ("View-only operator: action not permitted."); nothing changes, and the
+   operator service refuses them for every channel, not just Telegram. Then choose one mode:
    - **Private mode** (default, `SALES_AGENT_TELEGRAM_OPERATOR_GROUP_ID` unset): each operator
      opens a **private** chat with the bot and gets every card there. Groups are ignored.
    - **Group mode** (recommended for two or more operators): one private group containing only
@@ -352,7 +357,7 @@ Rate limits and UNKNOWN sends are covered by the automated suite; do not provoke
 - [ ] Persistent volume for the database, token and knowledge; database backed up
 - [ ] `init` done (schema v14)
 - [ ] Gmail authorized for the configured address
-- [ ] Telegram operator mapping (private chats, ids in `OPERATOR_IDS`)
+- [ ] Telegram operator mapping (private chats or the shared group; decision ids in `OPERATOR_IDS`, observers in `OPERATOR_VIEW_ONLY_IDS`)
 - [ ] Approved knowledge in place; `knowledge-index` with `failed: 0`
 - [ ] `llm-check` and `embeddings-check` OK
 - [ ] Kill switch set deliberately; conservative quotas; send window and timezone correct

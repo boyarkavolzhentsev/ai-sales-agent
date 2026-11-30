@@ -18,6 +18,12 @@ class OperatorUnauthorizedError(OperatorError):
         super().__init__("operator not authorized")
 
 
+class OperatorViewOnlyError(OperatorUnauthorizedError):
+    """An authenticated view-only operator attempted a state-changing command. A subclass
+    of OperatorUnauthorizedError, so any caller that does not know the role still fails
+    closed; nothing was written."""
+
+
 class OperatorNotFoundError(OperatorError):
     """The referenced entity does not exist (or is not an operator-reviewable kind)."""
 
