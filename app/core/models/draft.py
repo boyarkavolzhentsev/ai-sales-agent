@@ -26,7 +26,7 @@ class MessageDraft(CoreModel):
     thread_id: EntityId | None = None
     subject: NonEmptyStr
     body_generated: NonEmptyStr
-    # Generated body plus the deterministic footer appended outside the LLM.
+    # Generated body plus the deterministic sign-off appended outside the LLM (email replies).
     body_final: NonEmptyStr
     evidence_citations: Annotated[tuple[EvidenceCitation, ...], AfterValidator(unique_items)] = ()
     claim_check_status: ClaimCheckStatus

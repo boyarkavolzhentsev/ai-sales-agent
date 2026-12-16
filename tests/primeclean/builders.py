@@ -24,9 +24,21 @@ from tests.inbound.builders import classification
 from tests.llm_providers.builders import llm_values
 from tests.llm_providers.fakes import Brain, prompts, sections
 from tests.primeclean.content import LANGUAGES, RESTATEMENT, TOPICS
+from app.llm import SenderIdentity
+from app.llm.composer import sign_reply
 from tests.rag.builders import emb_values
 from tests.rag.fakes import Vendor
+from tests.runtime.builders import env
 from tests.telegram.builders import Console, console
+
+_ENV = env("unused.sqlite3")
+# The configured sender of every PrimeClean test deployment (the runtime test environment).
+SENDER = SenderIdentity(sender_name=_ENV["SALES_AGENT_SENDER_NAME"], company_name=_ENV["SALES_AGENT_COMPANY_NAME"])
+
+
+def signed(reply: str) -> str:
+    """The stored body of an email reply: the model's text plus the application's sign-off."""
+    return sign_reply(reply, SENDER)
 
 ROOT = Path(__file__).resolve().parents[2]
 KNOWLEDGE = ROOT / "knowledge_base"
@@ -113,7 +125,7 @@ class PrimeClean:
     vendor: Vendor
 
     def ask(self, topic: str, language: str, *, message_id: str | None = None, draft: Callable[..., Any] | None = None,
-            restatement: Any = None, review: Any = None) -> dict[str, Any]:
+            restatement: Any = None, review: Any = None, subject: str = "Pricing question") -> dict[str, Any]:
         """One customer email through the real Stage 6 (email-sync), with the given question and language."""
         self.brain.script("IntentClassificationProposal", asked(topic, language))
         if language != "en":  # only a conversation outside the knowledge language is restated
@@ -124,7 +136,7 @@ class PrimeClean:
             self.brain.script("ReplyDraftProposal", draft or drafting_model(topic))
         rfc = message_id or f"<{topic}-{language}@prospect.example>"
         self.c.gmail.deliver(customer_email(sender=f"buyer-{language}@prospect.example", body=message_of(topic, language),
-                                            message_id=rfc))
+                                            message_id=rfc, subject=subject))
         result = self.c.app.email_sync()
         assert result.processed == 1, result
         return self.result(rfc)

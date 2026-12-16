@@ -11,7 +11,7 @@ import pytest
 
 from tests.gmail.fakes import customer_email
 from tests.llm_providers.fakes import Response, prompts, sections
-from tests.primeclean.builders import LANGUAGES, TOPICS, PrimeClean, asked, deployment, drafting_model
+from tests.primeclean.builders import LANGUAGES, TOPICS, PrimeClean, asked, deployment, drafting_model, signed
 from tests.primeclean.content import OBJECTIONS, UNSUPPORTED
 
 
@@ -26,7 +26,9 @@ def cited(result: dict[str, Any]) -> set[str]:
 
 def drafted(result: dict[str, Any], topic: str, language: str) -> str:
     assert result["final"]["reply_decision"] == "DRAFT_FOR_REVIEW", result["final"]
-    assert result["draft"].body_final == TOPICS[topic]["reply"][language]
+    # The model's reply, signed by the application; the subject is the customer's own as a reply.
+    assert result["draft"].body_final == signed(TOPICS[topic]["reply"][language])
+    assert result["draft"].subject == "Re: Pricing question"  # customer_email's default subject
     return result["draft"].body_final
 
 

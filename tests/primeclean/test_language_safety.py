@@ -76,7 +76,7 @@ def test_the_questions_are_untrusted_data_and_the_prompt_forbids_answers() -> No
 
 
 def test_the_composer_is_told_the_reply_language() -> None:
-    assert REPLY_COMPOSER_PROMPT_V1.version == "2" and "reply_language" in REPLY_COMPOSER_PROMPT_V1.instructions
+    assert REPLY_COMPOSER_PROMPT_V1.version == "3" and "reply_language" in REPLY_COMPOSER_PROMPT_V1.instructions
 
 
 # ---- K: the reply-language check --------------------------------------------------------------------------------------

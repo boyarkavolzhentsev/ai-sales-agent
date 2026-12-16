@@ -335,12 +335,17 @@ def check_draft_claims(
     evidence: Sequence[KnowledgeEvidence],
     *,
     trusted_references: Collection[str] = (),
+    subject_is_reply_echo: bool = False,
 ) -> ClaimCheckResult:
     """Check every mechanically checkable claim in a draft against the given evidence.
 
     ``trusted_references`` are deterministic values the application vouches for (never
     model output), e.g. the sender's company name. Fails when any claim is unsupported
     or any forbidden commitment appears. Findings are ordered by position, then type.
+
+    ``subject_is_reply_echo``: the application set the subject to "Re: <the customer's own
+    subject>" (never model output), so it states nothing of ours and only the body is
+    checked. Its words are not trusted for the body. ``draft_hash`` always covers both.
     """
     supported: dict[tuple[ClaimType, str], set[str]] = {}
     evidence_numbers: dict[str, set[str]] = {}
@@ -359,8 +364,11 @@ def check_draft_claims(
         trusted.update((c.claim_type, c.normalized) for c in extract_claims(reference))
 
     text = f"{subject}\n\n{body}"
+    # Positions stay relative to ``text`` either way; an echoed subject is simply not scanned.
+    offset = len(subject) + 2 if subject_is_reply_echo else 0
+    scanned = text[offset:]
     findings: list[ClaimFinding] = []
-    for claim in extract_claims(text):
+    for claim in extract_claims(scanned):
         key = (claim.claim_type, claim.normalized)
         if claim.claim_type is ClaimType.ORGANIZATION:
             ids = {eid for eid, content in evidence_text if claim.normalized in content}
@@ -387,7 +395,7 @@ def check_draft_claims(
                 supported=bool(ids) or by_trust,
                 evidence_ids=tuple(sorted(ids)),
                 reason=reason,
-                start=claim.start,
+                start=claim.start + offset,
             )
         )
     # An approved maximum discount ("up to 14%", supported by evidence) is not a discount promise: the discount
@@ -397,8 +405,9 @@ def check_draft_claims(
         if f.supported and f.claim_type is ClaimType.PERCENTAGE and f.normalized.startswith("discount up to ")
     ]
     for code, pattern in COMMITMENT_PATTERNS:
-        for match in pattern.finditer(text):
-            if code == "DISCOUNT_PROMISE" and any(match.start() < end and start < match.end() for start, end in approved_discounts):
+        for match in pattern.finditer(scanned):
+            start = match.start() + offset
+            if code == "DISCOUNT_PROMISE" and any(start < end and begin < match.end() + offset for begin, end in approved_discounts):
                 continue
             findings.append(
                 ClaimFinding(
@@ -407,7 +416,7 @@ def check_draft_claims(
                     normalized=code,
                     supported=False,
                     reason=FindingReason.FORBIDDEN_COMMITMENT,
-                    start=match.start(),
+                    start=start,
                 )
             )
     findings.sort(key=lambda f: (f.start, f.claim_type.value, f.extracted))

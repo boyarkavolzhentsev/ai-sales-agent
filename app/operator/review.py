@@ -49,6 +49,7 @@ from app.inbound.records import Events, ref
 from app.knowledge.retrieval import select_for_query
 from app.llm import SenderIdentity
 from app.llm.claim_check import ClaimCheckResult, check_draft_claims, draft_hash
+from app.llm.composer import is_reply_echo
 from app.operator.models import BlockCode, EvidenceView, GeneratedClassification, OperatorConfig
 from app.persistence import UnitOfWork
 from app.policy.suppression import entries_for, evaluate_suppression
@@ -304,13 +305,20 @@ def _content_blockers(
             )
         )
     trusted = [sender.company_name, sender.sender_name]
+    echoed = False
+    if context.purpose is DraftPurpose.INBOUND_REPLY and context.message_id is not None:
+        # An email reply's subject is "Re: <the customer's subject>" (the composer's rule);
+        # decided again here from the stored customer message, never from the draft itself.
+        trigger = uow.messages.get(context.message_id)
+        echoed = trigger is not None and trigger.channel is Channel.EMAIL and is_reply_echo(outbound.subject, trigger.subject)
     if context.purpose is not DraftPurpose.INBOUND_REPLY:
         # Outbound drafts may name the prospect from persisted records (never model output);
         # the current stored values are what the text must still match.
         contact = uow.contacts.get(outbound.contact_id)
         company = uow.companies.get(contact.company_id) if contact is not None and contact.company_id else None
         trusted += [value for value in (contact.name if contact else None, company.name if company else None) if value]
-    recheck = check_draft_claims(outbound.subject, outbound.body_final, evidence, trusted_references=tuple(trusted))
+    recheck = check_draft_claims(outbound.subject, outbound.body_final, evidence, trusted_references=tuple(trusted),
+                                 subject_is_reply_echo=echoed)
     return [] if recheck.passed else [BlockCode.CLAIM_CHECK_FAILED]
 
 

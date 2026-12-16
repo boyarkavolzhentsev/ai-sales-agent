@@ -1,9 +1,16 @@
 """Reply composition proposal. Side-effect free: build request, call, validate, bind
-evidence, run the deterministic claim check. No persistence, sending or state change.
+evidence, build the final text, run the deterministic claim check. No persistence,
+sending or state change.
 
 The output contract holds only draftable content. It has no fields for sender or
 recipient addresses, footers, unsubscribe text, headers, Message-ID, send time, campaign,
 approval or send decisions; any such field in model output is rejected as unknown.
+
+An email reply's final text is deterministic around the model's body: the subject is
+"Re: <the customer's subject>" (``reply_subject``; the model's subject only when the
+customer's is empty) and the body ends with the configured sign-off (``sign_reply``). The
+claim check, the content hash and everything after it (persistence, the operator card,
+dispatch) use exactly that final text. Website replies keep the model's text as it is.
 """
 
 from dataclasses import dataclass
@@ -12,7 +19,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
-from app.core.enums import DraftPurpose, LeadIntent, LeadStage
+from app.core.enums import Channel, DraftPurpose, LeadIntent, LeadStage
 from app.core.models import KnowledgeAssessment, KnowledgeEvidence
 from app.core.models.base import CoreModel
 from app.core.models.types import EntityId, LocaleTag, NonEmptyStr
@@ -39,11 +46,40 @@ class NextStep(StrEnum):
 
 
 class SenderIdentity(CoreModel):
-    """Deterministic placeholders from configuration, for tone and self-reference only.
-    The real signature and footer are appended by the application, not the model."""
+    """Deterministic values from configuration. The model sees them for tone and
+    self-reference only; an email reply's sign-off is appended by the application
+    (``sign_reply``), never written by the model."""
 
     sender_name: NonEmptyStr
     company_name: NonEmptyStr
+
+
+def reply_subject(original: str, fallback: str) -> str:
+    """The subject of an email reply: the customer's own subject as a reply, so the answer
+    stays in the customer's conversation. ``Re:`` (any case) is kept, never doubled; an
+    empty original falls back to ``fallback``. Whitespace runs become one space, so the
+    result is always a single header line."""
+    subject = " ".join(original.split())
+    if not subject:
+        return fallback
+    return subject if subject.casefold().startswith("re:") else f"Re: {subject}"
+
+
+def is_reply_echo(subject: str, original: str) -> bool:
+    """``subject`` is exactly the deterministic reply subject of a non-empty ``original``
+    (the customer's words, not generated text)."""
+    return bool(original.split()) and subject == reply_subject(original, "")
+
+
+def sign_off(sender: SenderIdentity) -> str:
+    return f"Best regards,\n{sender.sender_name}\n{sender.company_name}"
+
+
+def sign_reply(body: str, sender: SenderIdentity) -> str:
+    """``body`` followed by the configured sign-off, exactly once."""
+    footer = sign_off(sender)
+    text = body.rstrip()
+    return text if footer in text else f"{text}\n\n{footer}"
 
 
 class ReplyCompositionInput(CoreModel):
@@ -59,6 +95,11 @@ class ReplyCompositionInput(CoreModel):
     allowed_next_steps: Annotated[tuple[NextStep, ...], Field(min_length=1), AfterValidator(unique_items)]
     sender: SenderIdentity
     locale: LocaleTag
+    # EMAIL: the final subject and sign-off are applied (see the module docstring); any other
+    # channel (the website chat) keeps the model's subject and body as they are.
+    channel: Channel = Channel.EMAIL
+    # The subject of the customer message this reply answers (raw, as received; "" if none).
+    reply_to_subject: str = ""
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
@@ -80,12 +121,18 @@ class ReplyDraftProposal(CoreModel):
 @dataclass(frozen=True)
 class CompositionOutcome:
     """A validated draft proposal and its claim check. A draft whose claim check failed is
-    still returned so it can be shown to an operator; it must never be sent as-is."""
+    still returned so it can be shown to an operator; it must never be sent as-is.
+
+    ``proposal`` is the model's output as validated; ``subject`` and ``body`` are the final
+    text that is stored, reviewed and dispatched. The claim check (and its ``draft_hash``)
+    covers exactly the final text."""
 
     proposal: ReplyDraftProposal
     claim_check: ClaimCheckResult
     cited_evidence: tuple[KnowledgeEvidence, ...]
     metadata: LLMResultMetadata
+    subject: str
+    body: str
 
 
 def compose_reply(llm: StructuredLLM, data: ReplyCompositionInput, *, correlation_id: str) -> CompositionOutcome:
@@ -126,11 +173,19 @@ def compose_reply(llm: StructuredLLM, data: ReplyCompositionInput, *, correlatio
     if proposal.proposed_next_step not in data.allowed_next_steps:
         raise LLMContractViolationError(f"next step {proposal.proposed_next_step} is not allowed here")
     cited = tuple(by_id[evidence_id] for evidence_id in proposal.evidence_ids_used)
-    # Claims are checked only against the evidence the draft says it relied on.
+    subject, body, echoed = proposal.subject, proposal.body, False
+    if data.channel is Channel.EMAIL:
+        subject = reply_subject(data.reply_to_subject, proposal.subject)
+        echoed = is_reply_echo(subject, data.reply_to_subject)
+        body = sign_reply(proposal.body, data.sender)
+    # Claims are checked only against the evidence the draft says it relied on, on the final
+    # text. An echoed customer subject is the customer's own words, not a claim of ours.
     claim_check = check_draft_claims(
-        proposal.subject,
-        proposal.body,
+        subject,
+        body,
         cited,
         trusted_references=(data.sender.company_name, data.sender.sender_name),
+        subject_is_reply_echo=echoed,
     )
-    return CompositionOutcome(proposal=proposal, claim_check=claim_check, cited_evidence=cited, metadata=result.metadata)
+    return CompositionOutcome(proposal=proposal, claim_check=claim_check, cited_evidence=cited, metadata=result.metadata,
+                              subject=subject, body=body)

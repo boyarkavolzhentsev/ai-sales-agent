@@ -545,6 +545,8 @@ class InboundService:
                     allowed_next_steps=self._next_steps(proposal.intent),
                     sender=self._config.sender,
                     locale=query.locale,
+                    channel=envelope.channel,
+                    reply_to_subject=envelope.subject,
                 ),
                 correlation_id=correlation_id,
             )
@@ -692,7 +694,7 @@ class InboundService:
                     OutboundMessage(
                         outbound_id=outbound_id, idempotency_key=f"inbound-reply:{message_id}", kind=OutboundKind.REPLY,
                         lead_id=lead.lead_id, contact_id=lead.contact_id, thread_id=observation.thread_id, sequence_no=0,
-                        draft_id=draft_id, subject=composition.proposal.subject, body_final=composition.proposal.body,
+                        draft_id=draft_id, subject=composition.subject, body_final=composition.body,
                         content_hash=composition.claim_check.draft_hash, status=OutboundStatus.DRAFTED, created_at=now,
                     )
                 )
