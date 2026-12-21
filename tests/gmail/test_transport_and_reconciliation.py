@@ -6,7 +6,7 @@ from email import message_from_bytes, policy
 
 import pytest
 
-from app.dispatch.transport import NotSubmittedError, ReconciliationFinding, TransportOutcome, TransportRequest
+from app.dispatch.transport import NotSubmittedError, ReconciliationFinding, ReconciliationQuery, TransportOutcome, TransportRequest
 from app.integrations.gmail.errors import Delivery, GmailCode, GmailError
 from app.integrations.gmail.reconciliation import GmailReconciler
 from app.integrations.gmail.transport import GmailTransport
@@ -18,6 +18,9 @@ def request(**overrides: object) -> TransportRequest:
                                "sender_name": "Alex Seller", "recipient": "buyer@prospect.example",
                                "subject": "Re: Pricing question", "body": "Hi, the Basic plan costs 100 EUR per month."}
     return TransportRequest.model_validate(data | overrides)
+
+
+CLAIMED = datetime(2026, 6, 1, 12, 0, 25, tzinfo=UTC)  # just before the fake's sent time
 
 
 def transport(api: FakeGmailApi) -> GmailTransport:
@@ -103,21 +106,29 @@ def test_never_sends_from_another_mailbox_or_with_injected_headers() -> None:
     assert api.sent_calls == []
 
 
-# ---- Reconciliation ---------------------------------------------------------------------------------
+# ---- Reconciliation (see tests/gmail/test_reconciliation_correlation.py for the full matrix) ---------------
 
 
-def test_reconciliation_confirms_a_sent_message_by_its_message_id() -> None:
-    api = FakeGmailApi(send_script=[Send.ACCEPT_THEN_LOSE_RESPONSE])
+def lookup(api: FakeGmailApi, req: TransportRequest | None = None):  # noqa: ANN201
+    req = req or request()
+    query = ReconciliationQuery(request_id=req.request_id, rfc_message_id=req.rfc_message_id, sender_mailbox=req.sender_mailbox,
+                                recipient=req.recipient, subject=req.subject, body=req.body, claimed_at=CLAIMED)
+    return GmailReconciler(api).lookup(req.request_id, req.rfc_message_id, query=query)
+
+
+def test_reconciliation_confirms_a_sent_message_by_its_dispatch_marker() -> None:
+    api = FakeGmailApi(send_script=[Send.ACCEPT_THEN_LOSE_RESPONSE])  # Gmail also rewrites the Message-ID
     assert transport(api).submit(request()).outcome is TransportOutcome.UNKNOWN
-    found = GmailReconciler(api).lookup("da_1", "<da_1@ourco.example>")
+    found = lookup(api)
     assert found.finding is ReconciliationFinding.ACCEPTED and found.provider_message_id in api.messages
+    assert found.provider_rfc_message_id == str(api.messages[found.provider_message_id].headers["Message-ID"])
     assert len(api.sent_calls) == 1  # reconciliation never sends
 
 
 def test_absence_is_never_a_rejection() -> None:
     api = FakeGmailApi(send_script=[Send.SERVER_ERROR])
     transport(api).submit(request())
-    missing = GmailReconciler(api).lookup("da_1", "<da_1@ourco.example>")
+    missing = lookup(api)
     assert (missing.finding, missing.reason_code) == (ReconciliationFinding.NOT_FOUND, "GMAIL_NOT_FOUND")
     assert missing.as_transport_result().outcome is TransportOutcome.UNKNOWN
 
@@ -125,27 +136,28 @@ def test_absence_is_never_a_rejection() -> None:
 def test_read_errors_keep_the_attempt_unresolved() -> None:
     api = FakeGmailApi()
     api.fail["find_message_ids"] = GmailError(GmailCode.RATE_LIMITED, status=429, delivery=Delivery.REJECTED)
-    result = GmailReconciler(api).lookup("da_1", "<da_1@ourco.example>")
+    result = lookup(api)
     assert (result.finding, result.reason_code) == (ReconciliationFinding.UNKNOWN, "GMAIL_RATE_LIMITED")
 
 
-def test_only_our_own_sent_copy_with_the_exact_message_id_counts() -> None:
+def test_only_our_own_sent_copy_counts() -> None:
     api = FakeGmailApi()
     # The same Message-ID on a message that is not in SENT (e.g. a copy someone forwarded back).
     api.deliver(customer_email(message_id="<da_1@ourco.example>"))
-    assert GmailReconciler(api).lookup("da_1", "<da_1@ourco.example>").finding is ReconciliationFinding.NOT_FOUND
-    transport(api).submit(request(rfc_message_id="<da_1x@ourco.example>"))  # a different attempt
-    assert GmailReconciler(api).lookup("da_1", "<da_1@ourco.example>").finding is ReconciliationFinding.NOT_FOUND
+    assert lookup(api).finding is not ReconciliationFinding.ACCEPTED
+    transport(api).submit(request(request_id="da_2", rfc_message_id="<da_2@ourco.example>"))  # a different attempt
+    assert lookup(api).finding is not ReconciliationFinding.ACCEPTED
 
 
-def test_reconciliation_never_claims_a_final_rejection() -> None:
+def test_reconciliation_never_claims_a_final_rejection_or_sends() -> None:
     import ast
     import inspect
 
     from app.integrations.gmail import reconciliation
-    tree = ast.parse(inspect.getsource(reconciliation))
+    source = inspect.getsource(reconciliation)
+    tree = ast.parse(source)
     assert not any(isinstance(n, ast.Attribute) and n.attr == "REJECTED_FINAL" for n in ast.walk(tree))
-    assert "subject" not in inspect.getsource(reconciliation).lower().replace("subjects", "")
+    assert not any(isinstance(n, ast.Attribute) and n.attr == "send" for n in ast.walk(tree))
 
 
 def test_failures_before_the_send_are_never_reported_as_unknown(monkeypatch: pytest.MonkeyPatch) -> None:

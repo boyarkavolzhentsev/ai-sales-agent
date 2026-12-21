@@ -19,10 +19,12 @@ from app.dispatch.models import (
 )
 from app.dispatch.service import DispatchService
 from app.dispatch.transport import (
+    DISPATCH_HEADER,
     DispatchReconciler,
     EmailTransport,
     NotSubmittedError,
     ReconciliationFinding,
+    ReconciliationQuery,
     ReconciliationResult,
     TransportOutcome,
     TransportRequest,
@@ -30,6 +32,7 @@ from app.dispatch.transport import (
 )
 
 __all__ = [
+    "DISPATCH_HEADER",
     "AttemptView",
     "DispatchCode",
     "DispatchConfig",
@@ -49,6 +52,7 @@ __all__ = [
     "FakeStep",
     "NotSubmittedError",
     "ReconciliationFinding",
+    "ReconciliationQuery",
     "ReconciliationResult",
     "TransportOutcome",
     "TransportRequest",

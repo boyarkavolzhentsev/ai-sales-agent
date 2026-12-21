@@ -21,7 +21,7 @@ from html.parser import HTMLParser
 from pydantic import TypeAdapter, ValidationError
 
 from app.core.models.types import EmailAddress
-from app.dispatch.transport import TransportRequest
+from app.dispatch.transport import DISPATCH_HEADER, TransportRequest
 from app.inbound.models import InboundEnvelope
 from app.integrations.gmail.client import RawMessage
 from app.integrations.mailbox import FetchedMessage
@@ -39,6 +39,8 @@ def build_outbound(request: TransportRequest, *, now: datetime) -> bytes:
     message["Subject"] = request.subject
     message["Date"] = format_datetime(now.astimezone(UTC))
     message["Message-ID"] = request.rfc_message_id
+    # The attempt's opaque id: Gmail replaces the Message-ID, so reconciliation correlates by this.
+    message[DISPATCH_HEADER] = request.request_id
     if request.in_reply_to:
         message["In-Reply-To"] = request.in_reply_to
     if request.references:

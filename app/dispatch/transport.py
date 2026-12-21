@@ -13,8 +13,13 @@ Outcome meanings:
   message may or may not have been accepted; it must be reconciled, never resent.
 
 Any exception other than ``NotSubmittedError`` is treated as UNKNOWN.
+
+Correlation: every email carries ``DISPATCH_HEADER`` with its attempt id (an opaque
+identifier, no customer data). Providers may rewrite the Message-ID (Gmail does), so
+reconciliation proves acceptance by this attempt-specific marker, never by content alone.
 """
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, Self
 
@@ -23,6 +28,8 @@ from pydantic import model_validator
 from app.core.enums import Channel
 from app.core.models.base import CoreModel
 from app.core.models.types import EntityId, NonEmptyStr, ParticipantAddress
+
+DISPATCH_HEADER = "X-Sales-Agent-Dispatch"
 
 
 class TransportOutcome(StrEnum):
@@ -67,6 +74,9 @@ class TransportResult(CoreModel):
     # Stable code, never a raw provider or exception message.
     reason_code: NonEmptyStr
     provider_message_id: NonEmptyStr | None = None
+    # ACCEPTED only, best effort: the Message-ID header the provider stored (it may differ
+    # from the submitted one). None when it could not be read; acceptance stands either way.
+    provider_rfc_message_id: NonEmptyStr | None = None
     # Only for NOT_ACCEPTED: whether another attempt could succeed (e.g. a transient
     # rejection or a failure before submission), as opposed to a permanent rejection.
     retryable: bool = False
@@ -75,6 +85,8 @@ class TransportResult(CoreModel):
     def _check(self) -> Self:
         if (self.outcome is TransportOutcome.ACCEPTED) != (self.provider_message_id is not None):
             raise ValueError("provider_message_id is required for, and only allowed on, ACCEPTED")
+        if self.provider_rfc_message_id is not None and self.outcome is not TransportOutcome.ACCEPTED:
+            raise ValueError("provider_rfc_message_id is only allowed on ACCEPTED")
         if self.retryable and self.outcome is not TransportOutcome.NOT_ACCEPTED:
             raise ValueError("only NOT_ACCEPTED can be retryable")
         return self
@@ -110,10 +122,27 @@ class ReconciliationFinding(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+class ReconciliationQuery(CoreModel):
+    """What one unresolved attempt submitted, from persisted application data: everything a
+    lookup needs to validate a candidate (sender, recipient and exact content), and when."""
+
+    request_id: EntityId
+    rfc_message_id: NonEmptyStr
+    sender_mailbox: ParticipantAddress
+    recipient: ParticipantAddress
+    subject: NonEmptyStr
+    body: NonEmptyStr
+    claimed_at: datetime
+    # Replies only: the In-Reply-To the attempt submitted (the customer message it answers, fixed
+    # once that message is stored). A lookup then requires it, and the customer's thread when known.
+    in_reply_to: NonEmptyStr | None = None
+
+
 class ReconciliationResult(CoreModel):
     finding: ReconciliationFinding
     reason_code: NonEmptyStr
     provider_message_id: NonEmptyStr | None = None
+    provider_rfc_message_id: NonEmptyStr | None = None  # ACCEPTED only: the Message-ID the provider stored
     # Only for REJECTED_FINAL: whether a new attempt could succeed.
     retryable: bool = False
 
@@ -121,6 +150,8 @@ class ReconciliationResult(CoreModel):
     def _check(self) -> Self:
         if (self.finding is ReconciliationFinding.ACCEPTED) != (self.provider_message_id is not None):
             raise ValueError("provider_message_id is required for, and only allowed on, ACCEPTED")
+        if self.provider_rfc_message_id is not None and self.finding is not ReconciliationFinding.ACCEPTED:
+            raise ValueError("provider_rfc_message_id is only allowed on ACCEPTED")
         if self.retryable and self.finding is not ReconciliationFinding.REJECTED_FINAL:
             raise ValueError("only REJECTED_FINAL can be retryable")
         return self
@@ -128,7 +159,8 @@ class ReconciliationResult(CoreModel):
     def as_transport_result(self) -> TransportResult:
         if self.finding is ReconciliationFinding.ACCEPTED:
             return TransportResult(
-                outcome=TransportOutcome.ACCEPTED, reason_code=self.reason_code, provider_message_id=self.provider_message_id
+                outcome=TransportOutcome.ACCEPTED, reason_code=self.reason_code, provider_message_id=self.provider_message_id,
+                provider_rfc_message_id=self.provider_rfc_message_id,
             )
         if self.finding is ReconciliationFinding.REJECTED_FINAL:
             return TransportResult(outcome=TransportOutcome.NOT_ACCEPTED, reason_code=self.reason_code, retryable=self.retryable)
@@ -141,4 +173,7 @@ class DispatchReconciler(Protocol):
     Not every provider supports this; without a reconciler, or without positive
     evidence, unresolved attempts stay unresolved for an operator."""
 
-    def lookup(self, request_id: str, rfc_message_id: str) -> ReconciliationResult: ...
+    def lookup(self, request_id: str, rfc_message_id: str, *, query: ReconciliationQuery | None = None) -> ReconciliationResult:
+        """``query``: what the attempt submitted (the dispatch service always passes it). A
+        lookup that needs it to validate a candidate returns no positive finding without it."""
+        ...

@@ -2,6 +2,7 @@
 library. It keeps a provider-side truth (messages with labels, history records, the
 account's history id) so tests can model lost responses, late acceptance, expiry, etc."""
 
+import re
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -50,6 +51,10 @@ class FakeGmailApi:
     fail: dict[str, GmailError] = field(default_factory=dict)  # method name -> error (raised every call)
     fail_once: dict[str, list[GmailError]] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
+    # Like real Gmail: an API send gets a Gmail-generated Message-ID (the submitted one is replaced).
+    rewrite_message_id: bool = True
+    strip_headers: tuple[str, ...] = ()  # headers dropped on send (to model a provider that strips them)
+    sent_at: datetime = datetime(2026, 6, 1, 12, 0, 30, tzinfo=UTC)  # internal date given to sent messages
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _ids: int = 0
 
@@ -105,19 +110,36 @@ class FakeGmailApi:
         with self._lock:
             message_id = self._next_id("s")
             thread = thread_id or self._next_id("t")
-            self.messages[message_id] = StoredMessage(message_id, thread, ("SENT",), 0, raw)
+            stored = self._as_stored(raw, message_id)
+            self.messages[message_id] = StoredMessage(message_id, thread, ("SENT",), int(self.sent_at.timestamp() * 1000), stored)
             self._record(message_id, ("SENT",))
         if behavior is Send.ACCEPT_THEN_LOSE_RESPONSE:
             raise GmailError(GmailCode.TEMPORARY_PROVIDER_ERROR, delivery=Delivery.UNKNOWN)
         return SentMessage(message_id=message_id, thread_id=thread)
 
+    def _as_stored(self, raw: bytes, gmail_id: str) -> bytes:
+        """What Gmail keeps of a sent message: its own Message-ID (if rewriting), minus stripped headers."""
+        parsed = message_from_bytes(raw, policy=policy.default)
+        for name in self.strip_headers:
+            del parsed[name]
+        if self.rewrite_message_id:
+            del parsed["Message-ID"]
+            parsed["Message-ID"] = f"<CA+{gmail_id}@mail.gmail.com>"
+        return parsed.as_bytes()
+
     def find_message_ids(self, query: str, *, max_results: int, include_spam_trash: bool) -> tuple[str, ...]:
+        """Two query forms: ``rfc822msgid:<id>`` and ``in:sent to:<address> after:<epoch> before:<epoch>``."""
         self._check("find_message_ids")
-        assert query.startswith("rfc822msgid:"), "the fake only supports exact Message-ID queries"
-        wanted = query.removeprefix("rfc822msgid:").strip("<>").lower()
-        found = [m.message_id for m in self.messages.values()
-                 if str(m.headers.get("Message-ID", "")).strip("<> ").lower() == wanted
-                 and (include_spam_trash or not {"SPAM", "TRASH"} & set(m.labels))]
+        visible = [m for m in self.messages.values() if include_spam_trash or not {"SPAM", "TRASH"} & set(m.labels)]
+        if query.startswith("rfc822msgid:"):
+            wanted = query.removeprefix("rfc822msgid:").strip("<>").lower()
+            found = [m.message_id for m in visible if str(m.headers.get("Message-ID", "")).strip("<> ").lower() == wanted]
+            return tuple(found[:max_results])
+        match = re.fullmatch(r"in:sent to:(\S+) after:(\d+) before:(\d+)", query)
+        assert match, f"the fake does not support this query: {query}"
+        to, after, before = match.group(1).lower(), int(match.group(2)), int(match.group(3))
+        found = [m.message_id for m in visible if "SENT" in m.labels and after <= m.internal_ms // 1000 < before
+                 and to in str(m.headers.get("To", "")).lower()]
         return tuple(found[:max_results])
 
     def get_metadata(self, message_id: str, headers: Sequence[str]) -> MessageMetadata:

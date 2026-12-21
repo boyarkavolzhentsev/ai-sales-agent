@@ -72,8 +72,17 @@ def test_a_gmail_reply_flows_through_stage6_into_a_new_plan(tmp_path: Path) -> N
     assert message.status is OutboundStatus.SENT and message.provider_message_id in api.messages
     gmail_copy = api.messages[message.provider_message_id]
     assert "SENT" in gmail_copy.labels and str(gmail_copy.headers["To"]) == PROSPECT
-    assert str(gmail_copy.headers["Message-ID"]) == message.rfc_message_id
-    api.deliver(customer_email(sender=PROSPECT, message_id="<reply-1@acme-prospect.example>", in_reply_to=message.rfc_message_id))
+    # Like real Gmail, the fake replaced the submitted Message-ID. The attempt keeps both: the one it
+    # submitted (history) and the one Gmail stored; the dispatch marker carries the attempt id.
+    with w.db.transaction() as uow:
+        [attempt] = uow.dispatch_attempts.list_for_outbound(outbound_id)
+    stored_id = str(gmail_copy.headers["Message-ID"])
+    assert stored_id != message.rfc_message_id and attempt.rfc_message_id == message.rfc_message_id
+    assert attempt.provider_rfc_message_id == stored_id
+    assert str(gmail_copy.headers["X-Sales-Agent-Dispatch"]) == attempt.attempt_id
+    # The prospect's mail client quotes the Message-ID it received (Gmail's). A first touch has no
+    # earlier References, so this reply threads only because Gmail's id was recorded.
+    api.deliver(customer_email(sender=PROSPECT, message_id="<reply-1@acme-prospect.example>", in_reply_to=stored_id))
     synced = w.app.email_sync()
     assert (synced.status.value, synced.processed, synced.filtered) == ("OK", 1, 1)
     assert synced.filtered_reasons == {"LABEL_SENT": 1}  # our own first touch never re-enters as customer mail

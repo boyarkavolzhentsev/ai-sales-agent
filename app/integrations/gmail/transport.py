@@ -3,7 +3,9 @@
 Stage 8 has already decided the message may be sent (approval, gates, policy, quota,
 permit) and owns idempotency: one ``submit`` call is exactly one ``users.messages.send``
 request, never retried here. Outcome mapping (conservative):
-  Gmail returned the new message id                        -> ACCEPTED (not proof of delivery)
+  Gmail returned the new message id                        -> ACCEPTED (not proof of delivery); then
+                                                              Gmail's stored Message-ID is read once,
+                                                              best effort (it never changes the outcome)
   nothing left the process (MIME refused, refresh failed,   -> NotSubmittedError (Stage 8: NOT_ACCEPTED,
     connect timeout, wrong sender mailbox)                     retryable by Stage 8's own rules)
   Gmail answered with an error (4xx)                       -> NOT_ACCEPTED (retryable only for rate
@@ -46,7 +48,18 @@ class GmailTransport:
             if exc.delivery is Delivery.REJECTED:
                 return TransportResult(outcome=TransportOutcome.NOT_ACCEPTED, reason_code=reason, retryable=exc.code in RETRYABLE)
             return TransportResult(outcome=TransportOutcome.UNKNOWN, reason_code=reason)
-        return TransportResult(outcome=TransportOutcome.ACCEPTED, reason_code="GMAIL_ACCEPTED", provider_message_id=sent.message_id)
+        return TransportResult(outcome=TransportOutcome.ACCEPTED, reason_code="GMAIL_ACCEPTED", provider_message_id=sent.message_id,
+                               provider_rfc_message_id=self._stored_message_id(sent.message_id))
+
+    def _stored_message_id(self, gmail_id: str) -> str | None:
+        """The Message-ID Gmail actually stored for the message it just accepted (it replaces the
+        submitted one). Read-only and best effort, after acceptance: any problem returns None and
+        never changes the outcome (the message was accepted) or causes another send."""
+        try:
+            value = self._api.get_metadata(gmail_id, ("Message-ID",)).headers.get("message-id", "").strip()
+        except Exception:  # noqa: BLE001 - acceptance stands whatever happens here
+            return None
+        return value or None
 
     def _thread_of(self, in_reply_to: str | None) -> str | None:
         """The Gmail thread of the message we answer, so the reply stays in it in our own

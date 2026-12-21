@@ -18,6 +18,7 @@ class GmailCode(StrEnum):
     MAILBOX_MISMATCH = "MAILBOX_MISMATCH"  # the authorized account is not the configured address
     HISTORY_EXPIRED = "HISTORY_EXPIRED"
     UNEXPECTED_RESPONSE = "UNEXPECTED_RESPONSE"
+    INCOMPLETE_RESULTS = "INCOMPLETE_RESULTS"  # a search still had more pages after the page bound
 
 
 class Delivery(StrEnum):

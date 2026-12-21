@@ -12,6 +12,7 @@ from enum import StrEnum
 from app.dispatch.transport import (
     NotSubmittedError,
     ReconciliationFinding,
+    ReconciliationQuery,
     ReconciliationResult,
     TransportOutcome,
     TransportRequest,
@@ -92,7 +93,7 @@ class FakeReconciler:
     transport: FakeEmailTransport
     lookups: list[str] = field(default_factory=list)
 
-    def lookup(self, request_id: str, rfc_message_id: str) -> ReconciliationResult:
+    def lookup(self, request_id: str, rfc_message_id: str, *, query: ReconciliationQuery | None = None) -> ReconciliationResult:
         self.lookups.append(request_id)
         provider_id = self.transport.accepted.get(rfc_message_id)
         if provider_id is not None:

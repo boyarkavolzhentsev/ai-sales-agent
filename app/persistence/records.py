@@ -107,12 +107,15 @@ class DispatchAttempt(CoreModel):
     recipient: ParticipantAddress
     sender_mailbox: ParticipantAddress
     content_hash: Sha256Hex
-    rfc_message_id: NonEmptyStr
+    rfc_message_id: NonEmptyStr  # the Message-ID the application generated and submitted (kept as history)
     correlation_id: EntityId
     state: DispatchAttemptState = DispatchAttemptState.CLAIMED
     reason_code: NonEmptyStr | None = None
     retryable: bool = False
     provider_message_id: NonEmptyStr | None = None
+    # The Message-ID header the provider actually stored, when it could be read after acceptance.
+    # Gmail replaces the submitted one; replies quote this one. None: unknown (acceptance stands).
+    provider_rfc_message_id: NonEmptyStr | None = None
     claimed_at: AwareDatetime
     resolved_at: AwareDatetime | None = None
     # Positive acceptance evidence that arrived after this attempt was recorded

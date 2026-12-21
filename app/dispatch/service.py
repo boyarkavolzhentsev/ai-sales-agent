@@ -73,6 +73,7 @@ from app.dispatch.transport import (
     DispatchReconciler,
     EmailTransport,
     NotSubmittedError,
+    ReconciliationQuery,
     TransportOutcome,
     TransportRequest,
     TransportResult,
@@ -170,11 +171,23 @@ class DispatchService:
             if unresolved is None:
                 latest = attempts[-1] if attempts else None
                 return self._result(outbound, latest, request.correlation_id, now, replayed=True)
+            # What this attempt submitted (the outbound text is immutable once approved: the
+            # claim checked its hash), so a lookup can validate sender, recipient and content.
+            # A reply answered its trigger: the same In-Reply-To the claim built (the trigger's
+            # references never change). A campaign touch's thread can grow after the send, so its
+            # In-Reply-To is not recomputed here.
+            trigger_refs = self._reply_trigger_refs(uow, outbound)
+            query = ReconciliationQuery(
+                request_id=unresolved.attempt_id, rfc_message_id=unresolved.rfc_message_id,
+                sender_mailbox=unresolved.sender_mailbox, recipient=unresolved.recipient, subject=outbound.subject,
+                body=outbound.body_final, claimed_at=unresolved.claimed_at,
+                in_reply_to=trigger_refs[-1] if trigger_refs else None,
+            )
         if self._reconciler is None or unresolved.channel is not Channel.EMAIL:
             unavailable = TransportResult(outcome=TransportOutcome.UNKNOWN, reason_code=DispatchCode.RECONCILIATION_UNAVAILABLE)
             return self._record(unresolved, unavailable, request.correlation_id, reconciled=True, transport_called=False)
         try:
-            found = self._reconciler.lookup(unresolved.attempt_id, unresolved.rfc_message_id).as_transport_result()
+            found = self._reconciler.lookup(unresolved.attempt_id, unresolved.rfc_message_id, query=query).as_transport_result()
         except Exception as exc:  # noqa: BLE001 - an inconclusive lookup keeps the attempt unresolved
             found = TransportResult(outcome=TransportOutcome.UNKNOWN, reason_code=f"RECONCILIATION_ERROR:{type(exc).__name__}")
         return self._record(unresolved, found, request.correlation_id, reconciled=True, transport_called=False)
@@ -392,8 +405,9 @@ class DispatchService:
             updated = DispatchAttempt.model_validate(
                 attempt.model_dump()
                 | {"state": state, "reason_code": result.reason_code, "retryable": result.retryable,
-                   "provider_message_id": result.provider_message_id, "resolved_at": now if resolved else None,
-                   "version": attempt.version + 1}
+                   "provider_message_id": result.provider_message_id,
+                   "provider_rfc_message_id": result.provider_rfc_message_id,
+                   "resolved_at": now if resolved else None, "version": attempt.version + 1}
             )
             uow.dispatch_attempts.update(updated, attempt.version)
             if resolved and outbound.status is not OutboundStatus.SENDING:
@@ -414,6 +428,7 @@ class DispatchService:
                 "reason_code": result.reason_code,
                 "retryable": result.retryable,
                 "provider_message_id": result.provider_message_id,
+                "provider_rfc_message_id": result.provider_rfc_message_id,
                 "reconciled": reconciled,
                 "outbound_status": outbound.status.value,
                 "reservation_id": updated.reservation_id,
@@ -459,7 +474,8 @@ class DispatchService:
         corrected = DispatchAttempt.model_validate(
             attempt.model_dump()
             | {"state": DispatchAttemptState.ACCEPTED, "reason_code": DispatchCode.LATE_RESULT_CONFLICT, "retryable": False,
-               "provider_message_id": result.provider_message_id, "resolved_at": now, "version": attempt.version + 1}
+               "provider_message_id": result.provider_message_id, "provider_rfc_message_id": result.provider_rfc_message_id,
+               "resolved_at": now, "version": attempt.version + 1}
         )
         uow.dispatch_attempts.update(corrected, attempt.version)
         sent = self._mark_sent(uow, outbound, corrected, now)
@@ -479,12 +495,15 @@ class DispatchService:
             campaign_state.record_touch_accepted(uow, sent, correlation_id=attempt.correlation_id, now=now)
         else:
             conversation_state.record_outbound_accepted(uow, sent, correlation_id=attempt.correlation_id, now=now)
-        # Record our message in its thread so the customer's reply to it threads normally.
+        # Record our message in its thread so the customer's reply to it threads normally. A reply
+        # quotes the Message-ID the provider actually stored (Gmail rewrites ours), so that one is
+        # the thread identity when known; the submitted one stays on the attempt and the outbound.
         thread = uow.threads.get(outbound.thread_id or "")
         if thread is not None:
             trigger_refs = self._trigger_refs(uow, outbound)
+            stored_id = attempt.provider_rfc_message_id if thread.channel is Channel.EMAIL else None
             message = EmailMessage(
-                message_id=stable_id("em", "dispatch", attempt.attempt_id), rfc_message_id=attempt.rfc_message_id,
+                message_id=stable_id("em", "dispatch", attempt.attempt_id), rfc_message_id=stored_id or attempt.rfc_message_id,
                 thread_id=thread.thread_id, direction=EmailDirection.OUTBOUND, mailbox=attempt.sender_mailbox,
                 from_address=attempt.sender_mailbox, to_addresses=(attempt.recipient,), subject=outbound.subject,
                 body_text=outbound.body_final, raw_ref=f"dispatch:{attempt.attempt_id}", raw_hash=attempt.content_hash,
@@ -510,6 +529,16 @@ class DispatchService:
             thread = uow.threads.get(outbound.thread_id or "")
             return tuple(m.rfc_message_id for m in (uow.messages.get(i) for i in (thread.message_ids if thread else ())) if m)
         return tuple(dict.fromkeys((*trigger.references, trigger.rfc_message_id)))
+
+    @staticmethod
+    def _reply_trigger_refs(uow: UnitOfWork, outbound: OutboundMessage) -> tuple[str, ...]:
+        """A reply's references from its stored trigger only (immutable); () for anything else,
+        or when the trigger cannot be read (then In-Reply-To is simply not validated)."""
+        if outbound.kind is not OutboundKind.REPLY:
+            return ()
+        context = load_draft_context(uow, outbound)
+        trigger = uow.messages.get(context.message_id) if context is not None and context.message_id else None
+        return tuple(dict.fromkeys((*trigger.references, trigger.rfc_message_id))) if trigger is not None else ()
 
     # ---- Helpers ----------------------------------------------------------------------------
 

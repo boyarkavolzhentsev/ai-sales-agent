@@ -28,6 +28,7 @@ from app.integrations.gmail.errors import Delivery, GmailCode, GmailError
 
 BASE_URL = "https://gmail.googleapis.com/gmail/v1/users/me"
 USER_AGENT = "ai-sales-agent-gmail/1"
+MAX_SEARCH_PAGES = 10  # bounds the requests one search may make
 RATE_LIMIT_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded"})
 
 
@@ -112,9 +113,25 @@ class GmailClient:
         return SentMessage(message_id=str(data["id"]), thread_id=_opt(data.get("threadId")))
 
     def find_message_ids(self, query: str, *, max_results: int, include_spam_trash: bool) -> tuple[str, ...]:
-        data = self._call("GET", "/messages", params={"q": query, "maxResults": max_results,
-                                                       "includeSpamTrash": str(include_spam_trash).lower()})
-        return tuple(str(m["id"]) for m in data.get("messages", []) if m.get("id"))
+        """Up to ``max_results`` ids, following ``nextPageToken``: Gmail may return a short (even
+        empty) page while more results exist. Fewer than ``max_results`` ids are returned only
+        when Gmail reported no further page; if the page bound is reached first, the result
+        would be incomplete and INCOMPLETE_RESULTS is raised instead (never a partial list)."""
+        found: dict[str, None] = {}
+        page_token: str | None = None
+        for _ in range(MAX_SEARCH_PAGES):
+            params: dict[str, object] = {"q": query, "maxResults": max_results - len(found),
+                                         "includeSpamTrash": str(include_spam_trash).lower()}
+            if page_token:
+                params["pageToken"] = page_token
+            data = self._call("GET", "/messages", params=params)
+            for m in data.get("messages", []):
+                if m.get("id") and len(found) < max_results:
+                    found[str(m["id"])] = None
+            page_token = _opt(data.get("nextPageToken"))
+            if len(found) >= max_results or page_token is None:
+                return tuple(found)
+        raise GmailError(GmailCode.INCOMPLETE_RESULTS, delivery=Delivery.REJECTED)
 
     def get_metadata(self, message_id: str, headers: Sequence[str]) -> MessageMetadata:
         data = self._call("GET", f"/messages/{message_id}", params=[("format", "metadata"),
