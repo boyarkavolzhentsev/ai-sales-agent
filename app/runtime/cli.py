@@ -45,6 +45,10 @@
                     the JSON {"ok": true}. No database, no customer or knowledge data
   embeddings-check  BILLABLE, explicit: embeds the fixed text "deployment-check" once and
                     validates the vector. No database; nothing is stored
+  operator-cards-attribute
+                    --bot-id <id> [--apply]: attribute review-card delivery records written
+                    before delivery was bot-specific to the bot that sent them (validated, all
+                    or nothing; a dry run unless --apply). Database only: contacts no provider
 
 Every command except ``web`` runs once and exits; ``web`` serves HTTP and runs no business loop.
 Configuration comes from
@@ -107,9 +111,11 @@ def main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
 def _main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.runtime", description="AI sales agent one-shot runtime commands")
     parser.add_argument("command", choices=("init", "health", "provider-status", "gmail-auth", "email-sync", "operator-sync", "website-sync", "web", "ai-recovery-tick",
-                                            "knowledge-index", "service-tick", "deployment-check", "llm-check",
+                                            "knowledge-index", "service-tick", "deployment-check", "llm-check", "operator-cards-attribute",
                                             "embeddings-check", *TICKS, *EXECUTION))
     parser.add_argument("--recover", action="store_true", help="email-sync only: re-establish an expired cursor")
+    parser.add_argument("--bot-id", help="operator-cards-attribute: the Telegram bot id the records belong to")
+    parser.add_argument("--apply", action="store_true", help="operator-cards-attribute: write (default: dry run)")
     parser.add_argument("--dispatch-approved", action="store_true",
                         help="tick / service-tick / execution-pass only: also dispatch approved messages")
     parser.add_argument("--lead-id", help="execution-plan: the lead to plan")
@@ -149,6 +155,8 @@ def _main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
         return INVALID_CONFIG
     if args.command == "web":
         return _web(config, out)
+    if args.command == "operator-cards-attribute":
+        return _attribute_cards(config, args, clock, out)
     if args.command != "init" and (config.database_path == MEMORY or not Path(config.database_path).is_file()):
         # Only ``init`` may create a database: a mistyped path must not silently start empty.
         _emit(out, {"error": "DATABASE_MISSING", "hint": "run 'init' first"})
@@ -222,6 +230,25 @@ def _execution(runtime: SalesAgentRuntime, args: argparse.Namespace, out: TextIO
     result: ExecutionPassResult = runtime.execution_pass(dispatch_approved=args.dispatch_approved)
     _emit(out, result.model_dump(mode="json"))
     return PHASE_ERRORS if result.count(ExecutionOutcome.ERROR) else OK
+
+
+def _attribute_cards(config: RuntimeConfig, args: argparse.Namespace, clock: SystemClock, out: TextIO) -> int:
+    """No runtime is started (that would contact Gmail and Telegram): the database alone,
+    at the current schema. Prints counts and codes only."""
+    if not args.bot_id:
+        _emit(out, {"error": "BOT_ID_REQUIRED"})
+        return INVALID_CONFIG
+    if config.database_path == MEMORY or not Path(config.database_path).is_file():
+        _emit(out, {"error": "DATABASE_MISSING", "hint": "run 'init' first"})
+        return UNHEALTHY
+    from app.runtime.application import attribute_operator_cards
+
+    report = attribute_operator_cards(config.database_path, clock, bot_id=args.bot_id, apply=args.apply)
+    if report is None:
+        _emit(out, {"error": "SCHEMA_NOT_CURRENT", "hint": "run 'init' first"})
+        return UNHEALTHY
+    _emit(out, report.model_dump(mode="json"))
+    return INVALID_CONFIG if report.status == "REFUSED" else OK
 
 
 def _web(config: RuntimeConfig, out: TextIO) -> int:

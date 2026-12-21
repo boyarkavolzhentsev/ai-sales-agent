@@ -83,6 +83,21 @@ class SqliteOperatorChannelRepository:
         rows = self._tx.fetch_all("SELECT status, COUNT(*) FROM operator_notifications GROUP BY status")
         return {str(row[0]): int(row[1]) for row in rows}
 
+    def list_unattributed_notifications(self, provider: str) -> list[OperatorNotification]:
+        """Cards recorded before delivery was bot-specific: no owning bot yet."""
+        rows = self._tx.fetch_all(
+            "SELECT data FROM operator_notifications WHERE provider = ? AND json_extract(data, '$.bot_id') IS NULL "
+            "ORDER BY notification_id", (provider,))
+        return load_all(OperatorNotification, rows)
+
+    def count_unattributed_notifications(self) -> int:
+        row = self._tx.fetch_one("SELECT COUNT(*) FROM operator_notifications WHERE json_extract(data, '$.bot_id') IS NULL", ())
+        return int(row[0]) if row else 0
+
+    def list_states(self, provider: str) -> list[OperatorChannelState]:
+        rows = self._tx.fetch_all("SELECT data FROM operator_channel_states WHERE provider = ? ORDER BY account", (provider,))
+        return load_all(OperatorChannelState, rows)
+
     def get_confirmation(self, confirmation_id: str) -> OperatorConfirmation | None:
         row = self._tx.fetch_one("SELECT data FROM operator_confirmations WHERE confirmation_id = ?", (confirmation_id,))
         return load(OperatorConfirmation, row)

@@ -153,6 +153,7 @@ def _inspect(config: RuntimeConfig, now: datetime) -> tuple[KnowledgeIndexReadin
             "ai_enrichment_failed_final": jobs.get("FAILED_FINAL", 0),
             "operator_notifications_unknown": notifications.get("UNKNOWN", 0),
             "operator_notifications_failed": notifications.get("FAILED", 0),
+            "operator_notifications_unattributed": uow.operator_channel.count_unattributed_notifications(),
             "mailbox_recovery_required": int(sync is not None and sync.status.value == "RECOVERY_REQUIRED"),
             "embedding_claims": uow.knowledge_embeddings.count_claims(),
             "website_messages_waiting": sum(website.get(s, 0) for s in ("ACCEPTED", "CLAIMED", "RETRY_WAIT")),
@@ -165,6 +166,7 @@ def _inspect(config: RuntimeConfig, now: datetime) -> tuple[KnowledgeIndexReadin
 def _operational_warnings(operations: Mapping[str, int]) -> list[str]:
     names = {"unresolved_dispatch_attempts": "UNRESOLVED_DISPATCH_ATTEMPTS", "ai_enrichment_failed_final": "AI_ENRICHMENT_FAILED_FINAL",
              "operator_notifications_unknown": "OPERATOR_NOTIFICATIONS_UNKNOWN", "mailbox_recovery_required": "MAILBOX_RECOVERY_REQUIRED",
+             "operator_notifications_unattributed": "OPERATOR_NOTIFICATIONS_UNATTRIBUTED",
              "website_messages_failed_final": "WEBSITE_MESSAGES_FAILED_FINAL",
              "website_deliveries_unknown": "WEBSITE_DELIVERIES_UNKNOWN"}
     return [f"{code}:{operations[key]}" for key, code in names.items() if operations.get(key)]

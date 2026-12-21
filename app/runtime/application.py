@@ -408,7 +408,8 @@ class SalesAgentRuntime:
                                   authorize=lambda credential: authorize_read(authenticator, config, credential),
                                   authorize_decision=lambda credential: authorize(authenticator, config, credential),
                                   operator_service=services.operator, orchestrator=services.orchestrator,
-                                  status=self._status_text, page_size=10, worker_id=self._config.worker.worker_id)
+                                  status=self._status_text, page_size=10, worker_id=self._config.worker.worker_id,
+                                  bot_id=str(channel.bot.bot_id))
         return replace(services, operator_channel=OperatorChannelSync(db=self._db, clock=self._clock, api=channel.api,
                                                                       console=console, bot=channel.bot))
 
@@ -468,6 +469,18 @@ class SalesAgentRuntime:
                                 commercial_extraction=self._capabilities.commercial_extraction,
                                 sales_advice=self._capabilities.sales_advice,
                                 semantic_retrieval=self._capabilities.semantic_retrieval)
+
+
+def attribute_operator_cards(database_path: str, clock: Clock, *, bot_id: str, apply: bool):  # noqa: ANN201
+    """``operator-cards-attribute``: attribute pre-bot-specific review-card records to the bot
+    that sent them (see ``app.integrations.telegram.attribution``). The database alone, never
+    a started runtime (that would contact the providers). None when the schema is not current."""
+    from app.integrations.telegram.attribution import attribute_legacy_cards
+
+    with Database(database_path) as db:
+        if db.schema_version() != latest_version():
+            return None
+        return attribute_legacy_cards(db, clock, bot_id=bot_id, apply=apply)
 
 
 def _process_inbound(services: Services, envelope: InboundEnvelope, correlation_id: str) -> InboundResult:

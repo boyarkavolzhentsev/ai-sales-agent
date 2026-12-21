@@ -245,10 +245,16 @@ class OperatorNotification(CoreModel):
     created by the first claim. Delivery: CLAIMED (leased, nothing submitted) ->
     SUBMITTING (committed before the provider is called) -> SENT, FAILED (confirmed not
     delivered: may be claimed again) or UNKNOWN (may have been delivered: never resent
-    automatically). An expired CLAIMED lease may be reclaimed; SUBMITTING never is."""
+    automatically). An expired CLAIMED lease may be reclaimed; SUBMITTING never is.
+
+    A card belongs to the bot that delivers it (``bot_id``, the bot's numeric id): its buttons
+    reach only that bot, so another bot delivers its own card. A record written before
+    delivery was bot-specific has no ``bot_id``: its owner is unknown until it is attributed
+    explicitly (``operator-cards-attribute``), and until then no bot sends that card again."""
 
     notification_id: EntityId
     provider: NonEmptyStr
+    bot_id: NonEmptyStr | None = None
     chat_id: int
     subject_id: EntityId  # the lead
     action: NonEmptyStr

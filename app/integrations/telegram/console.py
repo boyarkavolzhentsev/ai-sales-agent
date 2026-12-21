@@ -140,10 +140,15 @@ class TelegramConsole:
                  authorize: Callable[[OperatorCredential], str], operator_service: OperatorService,
                  orchestrator: SalesOrchestrator, status: Callable[[], str], page_size: int = 10,
                  worker_id: str = "local-worker", lease: timedelta = NOTIFICATION_LEASE,
-                 authorize_decision: Callable[[OperatorCredential], str] | None = None) -> None:
+                 authorize_decision: Callable[[OperatorCredential], str] | None = None, bot_id: str) -> None:
         """``authorize``: Stage 7 read authorization (who may use the console at all,
         view-only operators included). ``authorize_decision``: Stage 7 decision
-        authorization, required before any button acts (default: ``authorize``)."""
+        authorization, required before any button acts (default: ``authorize``).
+        ``bot_id``: the numeric id of the bot this console speaks as (from getMe); cards are
+        tracked per bot, because a card's buttons reach only the bot that sent it."""
+        if not bot_id:
+            raise ValueError("bot_id is required")
+        self._bot_id = bot_id
         self._db = db
         self._clock = clock
         self._api = api
@@ -584,8 +589,8 @@ class TelegramConsole:
         return (plans + stuck)[:limit]
 
     def notify(self, limit: int) -> tuple[int, int, str | None]:
-        """Send at most ``limit`` new cards (each card once per operator chat and plan
-        version). Returns (sent, not sent, stop reason).
+        """Send at most ``limit`` new cards (each card once per bot, operator chat and plan
+        version; see ``_delivery_key``). Returns (sent, not sent, stop reason).
 
         Delivery is claimed durably, so concurrent passes never both send one card:
         1. claim (CAS, IMMEDIATE transaction): create the row as CLAIMED, or re-claim a
@@ -602,7 +607,9 @@ class TelegramConsole:
             for plan in plans:
                 if sent + failed >= limit:
                     return sent, failed, None
-                key = stable_id("tn", PROVIDER, str(chat_id), plan.lead_id, plan.action.value, plan.fingerprint)
+                key = self._delivery_key((str(chat_id), plan.lead_id, plan.action.value, plan.fingerprint))
+                if key is None:
+                    continue  # recorded before delivery was bot-specific, owner unknown: never sent again by guess
                 claim = self._claim(key, chat_id, plan)
                 if claim is None:
                     continue  # sent, in flight elsewhere, or uncertain
@@ -634,6 +641,33 @@ class TelegramConsole:
             return credential_for(chat_id, chat_id)
         return credential_for(min(self._operators.configured()), chat_id)
 
+    def _delivery_key(self, card: tuple[str, str, str, str]) -> str | None:
+        """The record that tracks this bot's delivery of one card (chat, lead, action, plan
+        version), or None when the card must not be sent.
+
+        Each bot has its own record (a card's buttons reach only the bot that sent it), so
+        every bot sends a card at most once and switching back to a bot never repeats one.
+        A record from before delivery was bot-specific (no ``bot_id``) decides by its
+        explicit attribution only, never by guessing:
+        - unattributed: the owner is unknown, so no bot sends the card (no duplicate, and an
+          UNKNOWN delivery is never retried on a guess);
+        - attributed to this bot: it is this bot's record (sent stays sent, UNKNOWN is never
+          retried, FAILED is retried as before);
+        - attributed to another bot: this bot delivers its own card under its own record.
+        The legacy record is never changed here. Attribution never changes once made, and
+        no new legacy record is ever written, so this read needs no lock."""
+        key = stable_id("tn", PROVIDER, "bot", self._bot_id, *card)
+        legacy = stable_id("tn", PROVIDER, *card)
+        with self._db.transaction() as uow:
+            if uow.operator_channel.get_notification(key) is not None:
+                return key
+            old = uow.operator_channel.get_notification(legacy)
+        if old is None:
+            return key
+        if old.bot_id is None:
+            return None
+        return legacy if old.bot_id == self._bot_id else key
+
     def _claim(self, key: str, chat_id: int, plan: SalesExecutionPlan) -> str | None:
         """The claim token if this worker now owns delivery of the card, else None."""
         now = self._clock.now()
@@ -643,7 +677,7 @@ class TelegramConsole:
             if current is None:
                 token = stable_id("nc", key, "1")
                 uow.operator_channel.add_notification(OperatorNotification(
-                    notification_id=key, provider=PROVIDER, chat_id=chat_id, subject_id=plan.lead_id,
+                    notification_id=key, provider=PROVIDER, bot_id=self._bot_id, chat_id=chat_id, subject_id=plan.lead_id,
                     action=plan.action.value, plan_fingerprint=plan.fingerprint, status=NotificationStatus.CLAIMED,
                     claim_token=token, claimed_by=self._worker_id, lease_expires_at=lease, created_at=now, updated_at=now))
                 return token
