@@ -36,7 +36,7 @@ from app.llm.errors import (
 )
 from app.llm.fake import FakeLLMTransport, FakeResponse
 from app.llm.inputs import UntrustedEmail
-from app.llm.language import reply_language_problem
+from app.llm.language import customer_language_problem, reply_language_problem
 from app.llm.models import LLMRawOutput, LLMRequest, LLMResultMetadata, LLMTask, SectionKind
 from app.llm.normalizer import KnowledgeQuestions, NormalizationInput, NormalizationOutcome, normalize_for_knowledge
 from app.llm.prompts import PROMPTS, PromptTemplate
@@ -57,6 +57,7 @@ __all__ = [
     "NormalizationInput",
     "NormalizationOutcome",
     "normalize_for_knowledge",
+    "customer_language_problem",
     "reply_language_problem",
     "PROMPTS",
     "ClaimCheckResult",

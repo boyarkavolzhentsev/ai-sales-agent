@@ -94,6 +94,7 @@ from app.llm import (
     compose_reply,
     assess_sufficiency,
     normalize_for_knowledge,
+    customer_language_problem,
     reply_language_problem,
     to_intent_classification,
 )
@@ -474,6 +475,10 @@ class InboundService:
         analysis = replace(analysis, target_stage=TARGET_STAGE.get(proposal.intent))
         if route.route is Route.NO_ACTION:
             return replace(analysis, close_reason=route.close_reason)
+        uncertain = self._language_uncertainty(proposal.detected_language, latest.body)
+        if uncertain is not None:
+            # Before any restatement, retrieval or drafting: an operator decides the language.
+            return analysis.escalate(EscalationReason.LANGUAGE_UNCERTAIN, detail=uncertain)
 
         plan = build_query(
             message_id=observation.message_id,
@@ -557,10 +562,22 @@ class InboundService:
         analysis = replace(analysis, composition=composition)
         if not composition.claim_check.passed:
             return analysis.escalate(EscalationReason.CLAIM_CHECK_FAILED)
-        language = reply_language_problem(f"{composition.proposal.subject}\n{composition.proposal.body}", query.locale)
+        # The final text as it would be sent: an email reply's body including its sign-off (its subject
+        # is the customer's own); any other channel's subject and body as written.
+        final_text = composition.body if envelope.channel is Channel.EMAIL else f"{composition.subject}\n{composition.body}"
+        language = reply_language_problem(final_text, query.locale)
         if language is not None:
             return analysis.escalate(EscalationReason.REPLY_LANGUAGE_MISMATCH, detail=language)
         return replace(analysis, decision=ReplyDecision.DRAFT_FOR_REVIEW)
+
+    def _language_uncertainty(self, detected: str, body: str) -> str | None:
+        """Why the detected language cannot be relied on, or None: it is not a configured
+        conversation language, or the customer's own text clearly is in another one."""
+        primary = detected.split("-")[0].casefold()
+        if primary not in {tag.split("-")[0].casefold() for tag in self._config.conversation_locales}:
+            return f"UNSUPPORTED_LANGUAGE:{primary}"
+        problem = customer_language_problem(body, detected)
+        return f"CUSTOMER_TEXT:{problem}" if problem is not None else None
 
     def _needs_knowledge_language(self, locale: str) -> bool:
         """A configured conversation language other than the knowledge language. Any other

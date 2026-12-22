@@ -36,9 +36,9 @@ _ENV = env("unused.sqlite3")
 SENDER = SenderIdentity(sender_name=_ENV["SALES_AGENT_SENDER_NAME"], company_name=_ENV["SALES_AGENT_COMPANY_NAME"])
 
 
-def signed(reply: str) -> str:
-    """The stored body of an email reply: the model's text plus the application's sign-off."""
-    return sign_reply(reply, SENDER)
+def signed(reply: str, language: str = "en") -> str:
+    """The stored body of an email reply: the model's text plus the application's sign-off in the reply language."""
+    return sign_reply(reply, SENDER, language)
 
 ROOT = Path(__file__).resolve().parents[2]
 KNOWLEDGE = ROOT / "knowledge_base"

@@ -62,4 +62,7 @@ class EscalationReason(StrEnum):
     # the draft is not in the customer's language.
     QUESTION_NORMALIZATION_FAILURE = "QUESTION_NORMALIZATION_FAILURE"
     REPLY_LANGUAGE_MISMATCH = "REPLY_LANGUAGE_MISMATCH"
+    # The customer's language is not a configured conversation language, or the customer's own
+    # text contradicts the detected language: an operator decides, nothing is drafted.
+    LANGUAGE_UNCERTAIN = "LANGUAGE_UNCERTAIN"
     INTERNAL_ERROR = "INTERNAL_ERROR"

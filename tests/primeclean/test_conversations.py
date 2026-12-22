@@ -11,7 +11,7 @@ import pytest
 
 from tests.gmail.fakes import customer_email
 from tests.llm_providers.fakes import Response, prompts, sections
-from tests.primeclean.builders import LANGUAGES, TOPICS, PrimeClean, asked, deployment, drafting_model, signed
+from tests.primeclean.builders import LANGUAGES, TOPICS, PrimeClean, asked, deployment, drafting_model, message_of, signed
 from tests.primeclean.content import OBJECTIONS, UNSUPPORTED
 
 
@@ -27,7 +27,7 @@ def cited(result: dict[str, Any]) -> set[str]:
 def drafted(result: dict[str, Any], topic: str, language: str) -> str:
     assert result["final"]["reply_decision"] == "DRAFT_FOR_REVIEW", result["final"]
     # The model's reply, signed by the application; the subject is the customer's own as a reply.
-    assert result["draft"].body_final == signed(TOPICS[topic]["reply"][language])
+    assert result["draft"].body_final == signed(TOPICS[topic]["reply"][language], language)
     assert result["draft"].subject == "Re: Pricing question"  # customer_email's default subject
     return result["draft"].body_final
 
@@ -174,7 +174,8 @@ def test_h_the_held_guarantee_objection_is_never_evidence(pc: PrimeClean, langua
     pc.brain.script("IntentClassificationProposal", payload)
     if language != "en":
         pc.brain.script("KnowledgeQuestions", {"questions": ["What guarantees do you give?"]})
-    pc.c.gmail.deliver(customer_email(sender="g@prospect.example", body="We need guarantees.", message_id="<g@prospect.example>"))
+    # the customer writes in the language detected (an English text detected as another language is LANGUAGE_UNCERTAIN)
+    pc.c.gmail.deliver(customer_email(sender="g@prospect.example", body=message_of("quality_concern", language), message_id="<g@prospect.example>"))
     pc.c.app.email_sync()
     result = pc.result("<g@prospect.example>")
     assert escalated(result) == ["KNOWLEDGE_INSUFFICIENT"]
@@ -268,7 +269,8 @@ def test_l_an_unconfigured_language_is_not_restated(pc: PrimeClean) -> None:
     pc.brain.script("IntentClassificationProposal", payload)
     pc.c.gmail.deliver(customer_email(sender="de@prospect.example", body="Wie viel kostet die Reinigung?", message_id="<de@prospect.example>"))
     pc.c.app.email_sync()
-    assert escalated(pc.result("<de@prospect.example>")) == ["KNOWLEDGE_INSUFFICIENT"] and pc.normalizer_inputs() == []
+    # Stage 22b: a language outside CONVERSATION_LOCALES goes to an operator before any restatement or retrieval.
+    assert escalated(pc.result("<de@prospect.example>")) == ["LANGUAGE_UNCERTAIN"] and pc.normalizer_inputs() == []
 
 
 def test_l_without_the_language_settings_nothing_is_restated(tmp_path: Path) -> None:
@@ -276,7 +278,8 @@ def test_l_without_the_language_settings_nothing_is_restated(tmp_path: Path) -> 
     pc.brain.script("IntentClassificationProposal", asked("price", "uk"))
     pc.c.gmail.deliver(customer_email(sender="u@prospect.example", body=TOPICS["price"]["asked"]["uk"], message_id="<u@prospect.example>"))
     pc.c.app.email_sync()
-    assert escalated(pc.result("<u@prospect.example>")) == ["KNOWLEDGE_INSUFFICIENT"] and pc.normalizer_inputs() == []
+    # Only the knowledge language is configured, so Ukrainian is not a conversation language (Stage 22b).
+    assert escalated(pc.result("<u@prospect.example>")) == ["LANGUAGE_UNCERTAIN"] and pc.normalizer_inputs() == []
 
 
 @pytest.mark.parametrize("language", ["uk", "da"])

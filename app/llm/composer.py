@@ -8,7 +8,9 @@ approval or send decisions; any such field in model output is rejected as unknow
 
 An email reply's final text is deterministic around the model's body: the subject is
 "Re: <the customer's subject>" (``reply_subject``; the model's subject only when the
-customer's is empty) and the body ends with the configured sign-off (``sign_reply``). The
+customer's is empty) and the body ends with the configured sign-off (``sign_reply``): a
+closing line in the reply language (``CLOSING_LINES``; English for any other language), then
+the configured sender name and company name, unchanged. The
 claim check, the content hash and everything after it (persistence, the operator card,
 dispatch) use exactly that final text. Website replies keep the model's text as it is.
 """
@@ -71,13 +73,26 @@ def is_reply_echo(subject: str, original: str) -> bool:
     return bool(original.split()) and subject == reply_subject(original, "")
 
 
-def sign_off(sender: SenderIdentity) -> str:
-    return f"Best regards,\n{sender.sender_name}\n{sender.company_name}"
+# The closing line of an email reply, by the primary language of the reply.
+CLOSING_LINES: dict[str, str] = {
+    "en": "Best regards,",
+    "da": "Med venlig hilsen,",
+    "uk": "З повагою,",
+    "ru": "С уважением,",
+}
 
 
-def sign_reply(body: str, sender: SenderIdentity) -> str:
-    """``body`` followed by the configured sign-off, exactly once."""
-    footer = sign_off(sender)
+def closing_line(locale: str) -> str:
+    return CLOSING_LINES.get(locale.split("-")[0].casefold(), CLOSING_LINES["en"])
+
+
+def sign_off(sender: SenderIdentity, locale: str = "en") -> str:
+    return f"{closing_line(locale)}\n{sender.sender_name}\n{sender.company_name}"
+
+
+def sign_reply(body: str, sender: SenderIdentity, locale: str = "en") -> str:
+    """``body`` followed by the sign-off in ``locale``'s language, exactly once."""
+    footer = sign_off(sender, locale)
     text = body.rstrip()
     return text if footer in text else f"{text}\n\n{footer}"
 
@@ -177,7 +192,7 @@ def compose_reply(llm: StructuredLLM, data: ReplyCompositionInput, *, correlatio
     if data.channel is Channel.EMAIL:
         subject = reply_subject(data.reply_to_subject, proposal.subject)
         echoed = is_reply_echo(subject, data.reply_to_subject)
-        body = sign_reply(proposal.body, data.sender)
+        body = sign_reply(proposal.body, data.sender, data.locale)
     # Claims are checked only against the evidence the draft says it relied on, on the final
     # text. An echoed customer subject is the customer's own words, not a claim of ours.
     claim_check = check_draft_claims(

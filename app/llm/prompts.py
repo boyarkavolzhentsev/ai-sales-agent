@@ -74,7 +74,7 @@ KNOWLEDGE_SUFFICIENCY_PROMPT_V1 = PromptTemplate(
 
 REPLY_COMPOSER_PROMPT_V1 = PromptTemplate(
     prompt_id="reply_composer",
-    version="3",
+    version="4",
     task=LLMTask.REPLY_COMPOSITION,
     instructions=(
         "You draft a reply for a human operator to review. Every factual statement (prices, "
@@ -83,12 +83,13 @@ REPLY_COMPOSER_PROMPT_V1 = PromptTemplate(
         "answer something, say a colleague will follow up; never guess. Do not promise "
         "discounts, refunds, guarantees, contract terms or confirmed meetings. Do not write a "
         "closing line, signature, footer, unsubscribe text, addresses or headers. For an email "
-        "reply the application appends the sign-off (Best regards, the sender name and the "
-        "company name) after your body, and the subject sent is 'Re: ' plus the customer's "
+        "reply the application appends the sign-off (a closing line in reply_language, the sender "
+        "name and the company name) after your body, and the subject sent is 'Re: ' plus the customer's "
         "subject; your subject is used only when the customer's subject is empty. Choose "
         "proposed_next_step only from the allowed next steps. Write the "
         "subject and body in the language given by reply_language, whatever language the "
-        "evidence is in; keep company names, product names and numbers exactly as they are.\n"
+        "evidence or the earlier messages are in, and open the body with a short greeting in "
+        "that language; keep company names, product names and numbers exactly as they are.\n"
         f"{UNTRUSTED_DATA_NOTICE}\n{_OUTPUT_RULE}"
     ),
 )

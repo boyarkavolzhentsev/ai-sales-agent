@@ -277,8 +277,23 @@ For a question in a listed language other than the knowledge language, the LLM r
 questions in the knowledge language (one extra, small LLM call per message). Retrieval and the deterministic
 knowledge gate use the restatement; the customer's own questions are kept beside it in the audit record; the
 draft is written in the customer's language from approved evidence only. If the restatement fails or breaks
-its contract (wrong count, a number the customer did not write), the message escalates. A language that is
-not listed is never restated and escalates. Without these variables nothing changes.
+its contract (wrong count, a number the customer did not write), the message escalates.
+
+Before any restatement, retrieval or drafting, a message escalates as `LANGUAGE_UNCERTAIN` when its
+detected language is not listed (detail `UNSUPPORTED_LANGUAGE:<code>`), or when the customer's own text
+(quoted earlier mail is left out) does not positively support the detected language (detail
+`CUSTOMER_TEXT:<problem>`). The detected language needs evidence of its own in that text, a word or letter
+only that language of its pair (English/Danish, Ukrainian/Russian) has, so a short, undetermined or mixed
+message is never taken to be in it: `LANGUAGE_UNDETERMINED` ("Ok"), `MIXED_LANGUAGE`, `MIXED_SCRIPT`,
+`NO_CUSTOMER_TEXT`, or a contradiction such as `RUSSIAN_INSTEAD_OF_UKRAINIAN`. Links, numbers and names are
+not evidence. This is deliberately conservative: an English message signed in Danish, for example, goes to an
+operator. Without these variables only the knowledge language is listed, so a message in any other language
+escalates this way.
+
+An email reply ends with the application's sign-off in the reply language, followed by `SENDER_NAME` and
+`COMPANY_NAME` unchanged: `Best regards,` (en), `Med venlig hilsen,` (da), `З повагою,` (uk), `С уважением,`
+(ru); any other language gets the English line. The subject stays `Re: ` plus the customer's own subject. The
+reply-language check runs on the final signed body and escalates a mismatch (`REPLY_LANGUAGE_MISMATCH`).
 
 ## 11. Updates and rollback
 
