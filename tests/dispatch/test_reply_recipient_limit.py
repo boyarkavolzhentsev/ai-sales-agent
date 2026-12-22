@@ -224,7 +224,7 @@ class _Uow:
     def bind(self, template: DispatchAttempt) -> "_Uow":
         self.dispatch_attempts = _Attempts([template.model_copy(update={"recipient": r, "claimed_at": at, "attempt_id": f"da-{i}"})
                                             for i, (r, at) in enumerate(self.claims)])
-        self.outbound = type("O", (), {"get": staticmethod(lambda _id: type("M", (), {"kind": OutboundKind.REPLY})())})()
+        self.outbound = type("O", (), {"get": staticmethod(lambda _id: type("M", (), {"kind": OutboundKind.REPLY, "idempotency_key": "reply:x"})())})()
         self.quota_reservations = type("R", (), {"list_active_for_date": staticmethod(lambda _d: [])})()
         return self
 

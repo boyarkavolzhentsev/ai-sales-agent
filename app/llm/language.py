@@ -12,6 +12,8 @@ mismatch escalates to an operator rather than discarding anything.
 import re
 
 CHECKED_LANGUAGES = frozenset({"en", "da", "uk", "ru"})
+# The version of the customer-text evidence check, recorded with every customer-language assessment.
+CUSTOMER_LANGUAGE_CHECK = "customer-language-evidence-v1"
 MIN_LETTERS = 24  # below this, there is too little text to judge
 _WORDS = re.compile(r"[^\W\d_]+")
 _UKRAINIAN_ONLY = frozenset("іїєґ")

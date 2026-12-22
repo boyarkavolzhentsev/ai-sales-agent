@@ -76,8 +76,10 @@ and `requirements.txt`).
   operator-approved, with no attempt and no reservation, until the next day. Every reply attempt
   claimed that day counts, whatever its outcome (an unknown outcome may have been sent), and so
   does every active reply reservation of the day (one made before this version, which records no
-  recipient, counts as a recipient of its own). The count spans all mailboxes. The per-message
-  limits, the kill switch and every other gate still apply on their own.
+  recipient, counts as a recipient of its own). The count spans all mailboxes. Only replies to
+  customer messages count: a conversation follow-up neither takes nor needs a slot, on any day
+  (its own per-conversation and per-contact caps apply). The per-message limits, the kill switch
+  and every other gate still apply on their own.
   Campaign touches and website replies are not counted.
 - **Kill switch:** `SALES_AGENT_KILL_SWITCH=true` (with `KILL_SWITCH_REASON`) makes every send
   refuse at the Stage 8 gate; drafts, approvals and inbound processing continue and nothing is
@@ -294,6 +296,17 @@ An email reply ends with the application's sign-off in the reply language, follo
 `COMPANY_NAME` unchanged: `Best regards,` (en), `Med venlig hilsen,` (da), `З повагою,` (uk), `С уважением,`
 (ru); any other language gets the English line. The subject stays `Re: ` plus the customer's own subject. The
 reply-language check runs on the final signed body and escalates a mismatch (`REPLY_LANGUAGE_MISMATCH`).
+
+A conversation follow-up is written from a fixed, approved template in the customer's established language
+(en, uk, ru, da) and ends with the same sign-off. Only the customer's own latest message establishes that
+language: the record the language check above writes for it (`CUSTOMER_LANGUAGE_ASSESSED`), which the
+follow-up draft cites as its provenance. Mail the application sent, cold outreach included, never establishes
+a language, and a repeated follow-up must agree with the previous one. When the language is missing
+(messages processed before this release are never guessed), was not established, has no template, is no
+longer listed or disagrees, the follow-up job is blocked, the lead is held and one `LANGUAGE_UNCERTAIN`
+escalation goes to the operator; nothing is drafted. Its subject is the subject of the message it follows up,
+as written (`Re:` added once, never doubled), in the same Gmail thread. Campaign (cold outreach) messages are
+unchanged.
 
 ## 11. Updates and rollback
 

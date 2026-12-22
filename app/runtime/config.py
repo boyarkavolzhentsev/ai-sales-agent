@@ -153,7 +153,7 @@ class RuntimeConfig(CoreModel):
     def follow_up_config(self) -> FollowUpConfig:
         return FollowUpConfig(
             sender=self.sender, limits=self.limits, window=self.window, kill_switch=self.kill_switch,
-            **self.follow_up.model_dump(),
+            conversation_languages=self.languages.conversation_locales, **self.follow_up.model_dump(),
         )
 
     def campaign_config(self) -> CampaignExecutionConfig:

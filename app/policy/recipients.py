@@ -12,7 +12,9 @@ Counted, for the local policy date in the limits' timezone:
   real recipient cannot be known without mutable contact data (conservative: it may take a
   slot its recipient would share, never fewer slots than real).
 Each by the recipient fixed when it was claimed or reserved, never by mutable contact data.
-Campaign touches and website replies are not counted.
+Campaign touches, website replies and conversation follow-ups (Stage 9 REPLY messages a
+follow-up job produced, to a person already answered) are not counted and do not take a slot;
+their own limits (per conversation and per contact, the daily send limit) apply as before.
 
 Read inside the dispatch claim's IMMEDIATE transaction, so two claims cannot both take the
 last slot. Pure counting is separated from gathering for testing.
@@ -22,6 +24,8 @@ from collections.abc import Iterable
 from datetime import date, datetime
 
 from app.core.enums import Channel, OutboundKind
+from app.core.models import OutboundMessage
+from app.conversation.ids import FOLLOW_UP_KEY_PREFIX
 from app.persistence import UnitOfWork
 from app.persistence.records import DispatchAttempt, QuotaReservation, QuotaReservationState
 from app.policy.limits import LimitPolicy
@@ -31,6 +35,11 @@ from app.policy.windows import local_date, local_day_bounds_utc
 
 def recipient_key(address: str) -> str:
     return address.strip().lower()
+
+
+def counts_as_reply(outbound: OutboundMessage) -> bool:
+    """A reply to a customer message: what the unique-recipient limit is about (not a follow-up)."""
+    return outbound.kind is OutboundKind.REPLY and not outbound.idempotency_key.startswith(FOLLOW_UP_KEY_PREFIX)
 
 
 def reply_recipients(
@@ -50,16 +59,19 @@ def reply_recipients(
 def reply_recipients_today(uow: UnitOfWork, limits: LimitPolicy, now: datetime) -> frozenset[str]:
     today = local_date(now, limits.timezone)
     start, end = local_day_bounds_utc(today, limits.timezone)
-    kinds: dict[str, OutboundKind | None] = {}
-    pairs: list[tuple[DispatchAttempt, OutboundKind]] = []
-    for attempt in uow.dispatch_attempts.list_claimed_between(start, end):
-        if attempt.outbound_id not in kinds:
-            outbound = uow.outbound.get(attempt.outbound_id)
-            kinds[attempt.outbound_id] = outbound.kind if outbound is not None else None
-        kind = kinds[attempt.outbound_id]
-        # A message that cannot be read is counted as a reply: never fewer recipients than real.
-        pairs.append((attempt, kind if kind is not None else OutboundKind.REPLY))
-    return reply_recipients(pairs, uow.quota_reservations.list_active_for_date(today), today)
+    counted: dict[str, bool] = {}
+
+    def counted_reply(outbound_id: str) -> bool:
+        if outbound_id not in counted:
+            outbound = uow.outbound.get(outbound_id)
+            # A message that cannot be read is counted as a reply: never fewer recipients than real.
+            counted[outbound_id] = outbound is None or counts_as_reply(outbound)
+        return counted[outbound_id]
+
+    pairs = [(attempt, OutboundKind.REPLY) for attempt in uow.dispatch_attempts.list_claimed_between(start, end)
+             if counted_reply(attempt.outbound_id)]
+    reservations = [r for r in uow.quota_reservations.list_active_for_date(today) if counted_reply(r.outbound_id)]
+    return reply_recipients(pairs, reservations, today)
 
 
 def evaluate_reply_recipient_limit(recipients_today: frozenset[str], recipient: str, limit: int) -> PolicyCheck | None:

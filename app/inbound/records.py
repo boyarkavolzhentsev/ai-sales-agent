@@ -38,6 +38,9 @@ class Events:
     DNC_ADDED = "DNC_ADDED"
     DRAFTS_CANCELLED = "DRAFTS_CANCELLED"
     PROCESSING_COMPLETED = "PROCESSING_COMPLETED"
+    # Whether the customer's own text established its detected language (Stage 22b gate), with
+    # the evidence check that decided it. Only these records establish a customer's language.
+    CUSTOMER_LANGUAGE_ASSESSED = "CUSTOMER_LANGUAGE_ASSESSED"
 
 
 def ref(kind: RefKind, entity_id: str) -> EntityRef:

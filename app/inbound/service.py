@@ -94,6 +94,7 @@ from app.llm import (
     compose_reply,
     assess_sufficiency,
     normalize_for_knowledge,
+    CUSTOMER_LANGUAGE_CHECK,
     customer_language_problem,
     reply_language_problem,
     to_intent_classification,
@@ -164,6 +165,8 @@ class Analysis:
     add_dnc: bool = False
     close_reason: CloseReason | None = None
     omitted_questions: tuple[str, ...] = ()
+    # The language gate's outcome when it ran: (detected language, problem or None).
+    language_check: tuple[str, str | None] | None = None
 
     def escalate(self, *reasons: EscalationReason, detail: str | None = None) -> "Analysis":
         return replace(self, decision=ReplyDecision.ESCALATE, reasons=tuple(dict.fromkeys(reasons)), detail=detail)
@@ -476,6 +479,7 @@ class InboundService:
         if route.route is Route.NO_ACTION:
             return replace(analysis, close_reason=route.close_reason)
         uncertain = self._language_uncertainty(proposal.detected_language, latest.body)
+        analysis = replace(analysis, language_check=(proposal.detected_language, uncertain))
         if uncertain is not None:
             # Before any restatement, retrieval or drafting: an operator decides the language.
             return analysis.escalate(EscalationReason.LANGUAGE_UNCERTAIN, detail=uncertain)
@@ -651,6 +655,16 @@ class InboundService:
                     "needs_operator_review": proposal.needs_operator_review,
                     "proposed_stage": proposal.proposed_stage.value if proposal.proposed_stage else None,
                     "llm": llm_call_summary(analysis.classification.metadata),
+                })
+
+            if analysis.language_check is not None:
+                detected, problem = analysis.language_check
+                append(Events.CUSTOMER_LANGUAGE_ASSESSED, lead_refs, {
+                    "message_id": message_id,
+                    "detected_language": detected,
+                    "established": problem is None,
+                    "problem": problem,
+                    "check": CUSTOMER_LANGUAGE_CHECK,
                 })
 
             evidence_ids: tuple[str, ...] = ()

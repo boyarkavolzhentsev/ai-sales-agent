@@ -14,11 +14,22 @@ which revalidate everything again (newer inbound, suppression, lead, policy, con
 
 from datetime import datetime
 
-from app.core.enums import ConversationStatus, DraftPurpose, FollowUpJobStatus, OutboundDecision, OutboundKind, OutboundStatus, RefKind
-from app.core.models import Conversation, FollowUpJob, OutboundMessage
+from app.core.enums import (
+    ConversationStatus,
+    DraftPurpose,
+    EscalationReason,
+    FollowUpJobStatus,
+    LeadStatus,
+    OutboundDecision,
+    OutboundKind,
+    OutboundStatus,
+    RefKind,
+)
+from app.core.models import Conversation, Escalation, FollowUpJob, Lead, OutboundMessage
 from app.conversation.audit import append_event, ref
 from app.conversation.drafts import check_follow_up, compose_follow_up
 from app.conversation.ids import follow_up_key, stable_id
+from app.conversation.language import LanguageDecision, established_language
 from app.conversation.models import ExecutionOutcome, ExecutionResult, FollowUpClaim
 from app.conversation.policy import STALE_CODES, FollowUpBlock, FollowUpConfig, execution_blockers, load_facts
 from app.conversation.state import save
@@ -28,6 +39,8 @@ from app.policy.reply import evaluate_reply_policy
 
 # Event type Stage 7 and Stage 8 read to find a draft's context (see app.operator.review).
 DRAFT_CREATED = "DRAFT_CREATED"
+# Event type the operator console reads for an escalation's context (see app.operator.service).
+ESCALATION_CREATED = "ESCALATION_CREATED"
 
 
 class FollowUpExecutor:
@@ -67,7 +80,13 @@ class FollowUpExecutor:
             if policy.decision is not OutboundDecision.SEND:
                 return self._end(uow, job, conversation, [r.value for r in policy.reasons], correlation_id, now)
 
-            subject, body = compose_follow_up(thread, self._config.sender)
+            language = established_language(uow, conversation, facts.anchor, self._config.conversation_languages)
+            if language.language is None:
+                self._escalate_language(uow, job, conversation, facts.lead, language, correlation_id, now)
+                return self._end(uow, job, conversation, [FollowUpBlock.LANGUAGE_UNCERTAIN], correlation_id, now)
+            # The anchor exists and was accepted (anchor_blockers): its subject is the one followed up.
+            previous_subject = facts.anchor.subject if facts.anchor is not None else ""
+            subject, body = compose_follow_up(previous_subject, self._config.sender, language.language)
             check = check_follow_up(subject, body, self._config.sender)
             if not check.passed:
                 return self._end(uow, job, conversation, [FollowUpBlock.CLAIM_CHECK_FAILED], correlation_id, now)
@@ -80,7 +99,7 @@ class FollowUpExecutor:
                          after={"purpose": DraftPurpose.OUTBOUND_FOLLOW_UP.value, "draft_id": outbound.draft_id,
                                 "outbound_id": outbound.outbound_id, "follow_up_id": job.follow_up_id,
                                 "sequence_no": job.sequence_no, "evidence_ids_used": [],
-                                "claim_check": check.model_dump(mode="json")},
+                                "claim_check": check.model_dump(mode="json"), "language": language.provenance},
                          correlation_id=correlation_id, now=now)
             completed = self._update(uow, job, now, status=FollowUpJobStatus.COMPLETED, outbound_id=outbound.outbound_id)
             save(uow, conversation, status=ConversationStatus.OPERATOR_REVIEW, correlation_id=correlation_id, now=now)
@@ -89,6 +108,37 @@ class FollowUpExecutor:
                                    ref(RefKind.OUTBOUND_MESSAGE, outbound.outbound_id)),
                          after={"outbound_id": outbound.outbound_id, "claim_no": job.claim_count}, correlation_id=correlation_id, now=now)
             return _result(completed, ExecutionOutcome.DRAFT_CREATED)
+
+    @staticmethod
+    def _escalate_language(uow: UnitOfWork, job: FollowUpJob, conversation: Conversation, lead: Lead | None,
+                           decision: LanguageDecision, correlation_id: str, now: datetime) -> None:
+        """One operator escalation per follow-up job (a stable id: a retry or a second worker never
+        adds another), and the lead is held like any escalated lead. Nothing is drafted."""
+        escalation_id = stable_id("es", "follow-up-language", job.follow_up_id)
+        if uow.escalations.get(escalation_id) is not None:
+            return
+        summary = f"LANGUAGE_UNCERTAIN; follow-up {job.sequence_no}; {decision.problem}"
+        uow.escalations.add(Escalation(
+            escalation_id=escalation_id, lead_id=conversation.lead_id, trigger_ref=ref(RefKind.FOLLOW_UP_JOB, job.follow_up_id),
+            reasons=(EscalationReason.LANGUAGE_UNCERTAIN,), summary=summary, created_at=now,
+        ))
+        append_event(uow, key=(job.follow_up_id,), event_type=ESCALATION_CREATED,
+                     subjects=(ref(RefKind.ESCALATION, escalation_id), ref(RefKind.FOLLOW_UP_JOB, job.follow_up_id),
+                               ref(RefKind.CONVERSATION, conversation.conversation_id), ref(RefKind.EMAIL_THREAD, conversation.thread_id),
+                               ref(RefKind.LEAD, conversation.lead_id)),
+                     after={"escalation_id": escalation_id, "lead_id": conversation.lead_id, "thread_id": conversation.thread_id,
+                            "follow_up_id": job.follow_up_id, "reasons": [EscalationReason.LANGUAGE_UNCERTAIN.value],
+                            "summary": summary, "detail": decision.problem, "language": decision.provenance,
+                            "correlation_id": correlation_id, "created_at": now.isoformat()},
+                     correlation_id=correlation_id, now=now)
+        if lead is not None and lead.status is LeadStatus.AUTOMATED:
+            held = Lead.model_validate(lead.model_dump() | {"status": LeadStatus.ON_HOLD, "updated_at": max(now, lead.updated_at),
+                                                            "version": lead.version + 1})
+            uow.leads.update(held, lead.version)
+            append_event(uow, key=(job.follow_up_id, "lead"), event_type="LEAD_HELD",
+                         subjects=(ref(RefKind.LEAD, lead.lead_id), ref(RefKind.ESCALATION, escalation_id)),
+                         after={"status": LeadStatus.ON_HOLD.value, "previous_status": lead.status.value, "reason": "LANGUAGE_UNCERTAIN"},
+                         correlation_id=correlation_id, now=now)
 
     def _draft(self, uow: UnitOfWork, job: FollowUpJob, conversation: Conversation, subject: str, body: str, now: datetime) -> OutboundMessage:
         key = follow_up_key(job.follow_up_id)

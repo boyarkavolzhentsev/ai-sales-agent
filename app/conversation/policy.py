@@ -26,6 +26,7 @@ from app.core.enums import (
 )
 from app.core.models import TERMINAL_CONVERSATION_STATUSES, Conversation, DoNotContactEntry, FollowUpJob, Lead, OutboundMessage, ProspectContact
 from app.core.models.base import CoreModel
+from app.core.models.types import LocaleTag
 from app.conversation.cancellation import UNDISPATCHED_STATUSES
 from app.llm import SenderIdentity
 from app.persistence import UNRESOLVED_ATTEMPT_STATES, UnitOfWork
@@ -49,6 +50,8 @@ class FollowUpConfig(CoreModel):
     lease: Annotated[timedelta, Field(gt=timedelta(0), le=timedelta(hours=1))] = timedelta(minutes=5)
     # A temporary Stage 3 hold (window, kill switch, quota) defers the job by this much.
     defer_delay: Annotated[timedelta, Field(gt=timedelta(0))] = timedelta(hours=1)
+    # The configured conversation languages: a follow-up is only written in one of them.
+    conversation_languages: Annotated[tuple[LocaleTag, ...], Field(min_length=1)] = ("en",)
 
 
 class FollowUpBlock(StrEnum):
@@ -73,6 +76,8 @@ class FollowUpBlock(StrEnum):
     STALE_ANCHOR = "STALE_ANCHOR"
     CONVERSATION_CHANGED = "CONVERSATION_CHANGED"
     CLAIM_CHECK_FAILED = "CLAIM_CHECK_FAILED"
+    # Stage 22b.1: the customer's language is not reliably established; an operator decides.
+    LANGUAGE_UNCERTAIN = "LANGUAGE_UNCERTAIN"
     # Follow-ups are proactive: a website conversation cannot receive them (no push delivery).
     CHANNEL_NOT_SUPPORTED = "CHANNEL_NOT_SUPPORTED"
 
