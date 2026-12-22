@@ -286,7 +286,7 @@ class DispatchService:
                "failure_reason": None, "sending_at": None, "version": outbound.version + 1}
         )
         uow.outbound.update(approved, outbound.version)
-        reservation = self._account(uow, approved, attempt_id, now)
+        reservation = self._account(uow, approved, attempt_id, now, binding)
         consumed_permit = SendPermit.model_validate(permit.model_dump() | {"consumed_at": now})
         sending = OutboundMessage.model_validate(
             approved.model_dump() | {"status": OutboundStatus.SENDING, "sending_at": now, "version": approved.version + 1}
@@ -335,14 +335,19 @@ class DispatchService:
             m.rfc_message_id for m in (uow.messages.get(i) for i in binding.thread.message_ids) if m is not None
         )
 
-    def _account(self, uow: UnitOfWork, approved: OutboundMessage, attempt_id: str, now: datetime) -> QuotaReservation:
+    def _account(
+        self, uow: UnitOfWork, approved: OutboundMessage, attempt_id: str, now: datetime, binding: Binding
+    ) -> QuotaReservation:
         """First attempt: reserve (Stage 3) and consume in this transaction. Retry: the
-        message's CONSUMED reservation from its earlier attempt still accounts for it."""
+        message's CONSUMED reservation from its earlier attempt still accounts for it. An email
+        reply's reservation records its recipient (Stage 22e)."""
         live = uow.quota_reservations.get_live_for_outbound(approved.outbound_id)
         if live is not None and live.state is QuotaReservationState.CONSUMED:
             return live
         try:
-            reservation = reserve_quota(uow, self._config.limits, approved, reservation_id=stable_id("qr", attempt_id), now=now)
+            email_reply = approved.kind is OutboundKind.REPLY and binding.thread.channel is Channel.EMAIL
+            reservation = reserve_quota(uow, self._config.limits, approved, reservation_id=stable_id("qr", attempt_id), now=now,
+                                        recipient=binding.recipient if email_reply else None)
         except QuotaExceededError as exc:
             raise _Blocked([check.reason.value for check in exc.checks], approved.status) from None
         return consume_reservation(uow, reservation, now)

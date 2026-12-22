@@ -50,6 +50,9 @@ class LimitPolicy(CoreModel):
     campaigns: tuple[CampaignLimits, ...] = ()
     max_follow_ups_per_contact: NonNegativeInt
     min_interval_between_follow_ups: timedelta
+    # Distinct recipients of email REPLY messages per local day (Stage 22e). A recipient already
+    # answered today does not count again; 0 blocks every reply to a new recipient.
+    max_reply_recipients_per_day: NonNegativeInt = 100
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:

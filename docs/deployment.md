@@ -70,6 +70,15 @@ and `requirements.txt`).
 - Start with conservative quotas, e.g. `MAX_SENDS_PER_DAY=20`, `MAX_NEW_CONTACTS_PER_DAY=10`,
   `MAX_FOLLOW_UPS_PER_DAY=10`, `MAX_FOLLOW_UPS_PER_CONTACT=2`, `MIN_FOLLOW_UP_INTERVAL_HOURS=72`,
   and raise them deliberately.
+- `MAX_REPLY_RECIPIENTS_PER_DAY` (optional, default 100) caps the distinct recipients of email
+  replies per local day. A further reply to an address already answered today does not count
+  again; a reply to a new address beyond the cap is held (`REPLY_RECIPIENT_LIMIT`) and stays
+  operator-approved, with no attempt and no reservation, until the next day. Every reply attempt
+  claimed that day counts, whatever its outcome (an unknown outcome may have been sent), and so
+  does every active reply reservation of the day (one made before this version, which records no
+  recipient, counts as a recipient of its own). The count spans all mailboxes. The per-message
+  limits, the kill switch and every other gate still apply on their own.
+  Campaign touches and website replies are not counted.
 - **Kill switch:** `SALES_AGENT_KILL_SWITCH=true` (with `KILL_SWITCH_REASON`) makes every send
   refuse at the Stage 8 gate; drafts, approvals and inbound processing continue and nothing is
   lost or corrupted. Keep it `true` until the deployment check and the smoke test pass, and use

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from app.persistence.records import UNRESOLVED_ATTEMPT_STATES, DispatchAttempt
 from app.persistence.repositories.sqlite._rows import (
     ensure_updated,
@@ -55,6 +57,14 @@ class SqliteDispatchAttemptRepository:
         rows = self._tx.fetch_all(
             "SELECT data FROM dispatch_attempts WHERE state IN (?, ?) ORDER BY claimed_at, attempt_id",
             _UNRESOLVED,
+        )
+        return load_all(DispatchAttempt, rows)
+
+    def list_claimed_between(self, claimed_from: datetime, claimed_before: datetime) -> list[DispatchAttempt]:
+        """Every attempt (any state) claimed in [claimed_from, claimed_before)."""
+        rows = self._tx.fetch_all(
+            "SELECT data FROM dispatch_attempts WHERE claimed_at >= ? AND claimed_at < ? ORDER BY claimed_at, attempt_id",
+            (to_utc_text(claimed_from), to_utc_text(claimed_before)),
         )
         return load_all(DispatchAttempt, rows)
 

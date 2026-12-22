@@ -57,6 +57,10 @@ class QuotaReservation(CoreModel):
     mailbox: ParticipantAddress
     campaign_id: EntityId | None = None
     contact_id: EntityId
+    # The address an email reply was reserved for, fixed at reservation time (Stage 22e counts
+    # distinct reply recipients by it, never by mutable contact data). None for other messages
+    # and for reservations made before Stage 22e.
+    recipient: ParticipantAddress | None = None
     state: QuotaReservationState = QuotaReservationState.ACTIVE
     created_at: AwareDatetime
     updated_at: AwareDatetime

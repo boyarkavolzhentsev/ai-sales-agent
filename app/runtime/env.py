@@ -37,6 +37,7 @@ REQUIRED = (
 )
 OPTIONAL = ("APP_ID", "CODE_VERSION", "KILL_SWITCH_REASON", "WORKER_ID", "BATCH_LIMIT", "POLICY_VERSION",
             "WEB_HOST", "WEB_PORT", "WEB_DOCS_ENABLED", "KNOWLEDGE_LOCALE", "CONVERSATION_LOCALES", "OPERATOR_VIEW_ONLY_IDS",
+            "MAX_REPLY_RECIPIENTS_PER_DAY",
             *sorted(INTEGRATION_VARIABLES))
 _DAYS = {"MON": Weekday.MONDAY, "TUE": Weekday.TUESDAY, "WED": Weekday.WEDNESDAY, "THU": Weekday.THURSDAY,
          "FRI": Weekday.FRIDAY, "SAT": Weekday.SATURDAY, "SUN": Weekday.SUNDAY}
@@ -68,6 +69,8 @@ def load_config(environ: Mapping[str, str], *, now: datetime) -> RuntimeConfig:
         ),
         max_follow_ups_per_contact=parser.integer("MAX_FOLLOW_UPS_PER_CONTACT"),
         min_interval_between_follow_ups=timedelta(hours=parser.integer("MIN_FOLLOW_UP_INTERVAL_HOURS", minimum=1)),
+        max_reply_recipients_per_day=(parser.integer("MAX_REPLY_RECIPIENTS_PER_DAY")
+                                      if values.get("MAX_REPLY_RECIPIENTS_PER_DAY", "").strip() else 100),
     ))
     window = parser.build("sending window", lambda: SendingWindow(
         timezone=timezone, working_days=parser.days("WINDOW_DAYS"),

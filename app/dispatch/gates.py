@@ -31,6 +31,7 @@ from app.operator.models import CommandKind, CommandOutcome
 from app.operator.review import load_draft_context, reply_gate_blockers
 from app.persistence import UnitOfWork
 from app.policy import PolicyDecisionResult
+from app.policy.recipients import reply_recipient_check
 from app.policy.reply import evaluate_send_policy
 
 APPROVAL_EVENT = f"OPERATOR_{CommandKind.APPROVE_DRAFT.value}"
@@ -163,4 +164,9 @@ def claim_gate_codes(
         policy = evaluate_policy(uow, outbound, binding, config, now)
         if policy.decision is not OutboundDecision.SEND:
             codes += [reason.value for reason in policy.reasons]
+        if outbound.kind is OutboundKind.REPLY and binding.thread.channel is Channel.EMAIL:
+            # Stage 22e: distinct reply recipients today (read in the claim's transaction).
+            check = reply_recipient_check(uow, config.limits, binding.recipient, now)
+            if check is not None:
+                codes.append(check.reason.value)
     return binding, codes

@@ -29,8 +29,12 @@ def reserve_quota(
     *,
     reservation_id: str,
     now: datetime,
+    recipient: str | None = None,
 ) -> QuotaReservation:
     """Reserve one quota slot for an APPROVED outbound message, or raise.
+
+    ``recipient``: the address an email reply is sent to, stored on the reservation so the
+    Stage 22e unique-recipient count never depends on mutable contact data.
 
     Lifecycle of the message's existing live reservation, if any:
     - CONSUMED: the message was dispatched; raise DuplicateQuotaReservationError.
@@ -55,7 +59,8 @@ def reserve_quota(
             if existing.state is QuotaReservationState.CONSUMED or existing.policy_date >= policy_date:
                 raise DuplicateQuotaReservationError(existing)
             release_reservation(uow, existing, now)
-        return _reserve(uow, limits, outbound, reservation_id=reservation_id, now=now, policy_date=policy_date)
+        return _reserve(uow, limits, outbound, reservation_id=reservation_id, now=now, policy_date=policy_date,
+                        recipient=recipient)
 
 
 def consume_reservation(uow: UnitOfWork, reservation: QuotaReservation, now: datetime) -> QuotaReservation:
@@ -83,6 +88,7 @@ def _reserve(
     reservation_id: str,
     now: datetime,
     policy_date: date,
+    recipient: str | None,
 ) -> QuotaReservation:
     # Counts are read here, after any stale release, never before it.
     campaign, mailbox = _resolve_campaign_and_mailbox(uow, outbound)
@@ -115,6 +121,7 @@ def _reserve(
         mailbox=mailbox,
         campaign_id=outbound.campaign_id,
         contact_id=outbound.contact_id,
+        recipient=recipient,
         state=QuotaReservationState.ACTIVE,
         created_at=now,
         updated_at=now,
