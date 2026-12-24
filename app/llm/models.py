@@ -34,6 +34,10 @@ class LLMTask(StrEnum):
     SALES_ADVICE = "SALES_ADVICE"
     # Stage 20: the explicit, operator-invoked ``llm-check`` (no customer or knowledge data).
     DEPLOYMENT_CHECK = "DEPLOYMENT_CHECK"
+    # Stage 22c: a machine translation of a customer message or a draft for operators only.
+    OPERATOR_TRANSLATION = "OPERATOR_TRANSLATION"
+    # Stage 22c hardening: an independent check that a translation for operators is faithful.
+    OPERATOR_TRANSLATION_VERIFICATION = "OPERATOR_TRANSLATION_VERIFICATION"
 
 
 class SectionKind(StrEnum):

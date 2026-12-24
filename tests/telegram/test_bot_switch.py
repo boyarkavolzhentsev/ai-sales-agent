@@ -319,7 +319,7 @@ def test_a_record_without_bot_id_loads_and_new_records_keep_their_bot(tmp_path: 
     with c.db.transaction() as uow:
         [legacy] = uow.operator_channel.list_unattributed_notifications("telegram")
     assert legacy.bot_id is None and legacy.status is NotificationStatus.SENT
-    assert c.db.schema_version() == latest_version() == 14  # no migration: the owner lives in the record's data
+    assert c.db.schema_version() == latest_version() == 15  # the owner lives in the record's data (no migration of its own)
 
 
 def test_deployment_check_reports_unattributed_records(tmp_path: Path) -> None:

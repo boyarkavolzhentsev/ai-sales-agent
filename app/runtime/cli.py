@@ -34,6 +34,11 @@
   web               the long-running website HTTP process (one worker): authenticates, validates,
                     stores and answers 202. Needs WEBSITE_PROVIDER and an initialized database.
                     Contacts no provider; business work stays in service-tick
+  operator-translate-tick
+                    one bounded pass over due operator translations (Stage 22c; operator
+                    language uk): a translation call, deterministic fidelity checks, then an
+                    independent verification call. BILLABLE. Schedule it as its own process
+                    (never part of service-tick); the next operator-sync edits the cards
   service-tick      one bounded operating cycle: email-sync, website-sync, ai-recovery-tick,
                     operator-sync, then tick (the same passes as those commands, in one process)
                     [--dispatch-approved: the tick also dispatches approved messages]
@@ -110,7 +115,7 @@ def main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
 
 def _main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.runtime", description="AI sales agent one-shot runtime commands")
-    parser.add_argument("command", choices=("init", "health", "provider-status", "gmail-auth", "email-sync", "operator-sync", "website-sync", "web", "ai-recovery-tick",
+    parser.add_argument("command", choices=("init", "health", "provider-status", "gmail-auth", "email-sync", "operator-sync", "website-sync", "web", "ai-recovery-tick", "operator-translate-tick",
                                             "knowledge-index", "service-tick", "deployment-check", "llm-check", "operator-cards-attribute",
                                             "embeddings-check", *TICKS, *EXECUTION))
     parser.add_argument("--recover", action="store_true", help="email-sync only: re-establish an expired cursor")
@@ -177,6 +182,10 @@ def _main(argv: Sequence[str], environ: Mapping[str, str], out: TextIO) -> int:
         if args.command == "ai-recovery-tick":
             recovered = runtime.ai_recovery_tick()
             _emit(out, recovered.model_dump(mode="json"))
+            return OK
+        if args.command == "operator-translate-tick":
+            translated = runtime.operator_translate_tick()
+            _emit(out, translated.model_dump(mode="json"))
             return OK
         if args.command == "service-tick":
             cycle = runtime.service_tick(dispatch_approved=args.dispatch_approved)

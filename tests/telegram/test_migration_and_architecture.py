@@ -111,7 +111,7 @@ def test_business_packages_never_know_about_telegram() -> None:
 
 def test_the_telegram_package_depends_only_on_contracts() -> None:
     may = ("app.core", "app.integrations", "app.inbound.models", "app.operator", "app.orchestration", "app.persistence",
-           "app.commercial.terms", "requests")
+           "app.commercial.terms", "app.translation", "requests")  # app.translation: display-only (Stage 22c)
     never = ("app.runtime", "app.dispatch", "app.pipeline.service", "app.commercial.service", "app.conversation", "app.campaign",
              "app.integrations.gmail", "telegram", "aiogram", "telebot", "httpx", "aiohttp", "asyncio", "threading")
     problems = []

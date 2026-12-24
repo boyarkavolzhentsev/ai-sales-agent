@@ -275,10 +275,23 @@ class OperatorNotification(CoreModel):
     last_error_code: NonEmptyStr | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
+    # Stage 22c: what a delivered (SENT) card shows now, and whether a decision closed it.
+    # ``rendered_hash``: SHA-256 of the text and buttons last written to the card (a refresh
+    # edits it only when the card would change). ``closed_at`` / ``closed_text``: a decision or
+    # refusal closed the card; it is never refreshed again, and a refresh that raced the decision
+    # writes ``closed_text`` back. Both are only ever set on a SENT card.
+    rendered_hash: Sha256Hex | None = None
+    closed_at: AwareDatetime | None = None
+    closed_text: NonEmptyStr | None = None
+    # Group mode: a picker or a confirmation replaced the card in place; it is not refreshed
+    # until "Back" (or a cancel) restores the card.
+    showing_picker: bool = False
     version: Version = 1
 
     @model_validator(mode="after")
     def _consistent(self) -> "OperatorNotification":
+        if self.closed_at is not None and self.status is not NotificationStatus.SENT:
+            raise ValueError("only a delivered card can be closed")
         if (self.status is NotificationStatus.CLAIMED) != (self.lease_expires_at is not None):
             raise ValueError("lease_expires_at is required for, and only allowed on, CLAIMED")
         if (self.status is NotificationStatus.SENT) != (self.provider_message_id is not None):
@@ -454,4 +467,99 @@ class WebsiteMessage(CoreModel):
         final = self.status in (WebsiteMessageStatus.PROCESSED, WebsiteMessageStatus.FAILED_FINAL)
         if final != (self.finished_at is not None):
             raise ValueError("finished_at is required for, and only allowed on, a final status")
+        return self
+
+
+class TranslationStatus(StrEnum):
+    PENDING = "PENDING"  # requested, not yet run
+    CLAIMED = "CLAIMED"  # a worker holds the lease and may make one model call (translation or verification)
+    VERIFYING = "VERIFYING"  # translated, deterministic checks passed: waits for the semantic verification (never shown)
+    RETRY_WAIT = "RETRY_WAIT"  # a transient provider failure: claimable again at due_at (the same step)
+    COMPLETED = "COMPLETED"  # translated, every check passed and the independent verification accepted it: shown
+    FAILED_FINAL = "FAILED_FINAL"  # a failed check, a rejected or uncertain verification, a changed source, or attempts exhausted
+
+
+class TranslationVerification(CoreModel):
+    """The independent semantic verification of one candidate translation (Stage 22c hardening): a
+    separate model call with its own prompt, comparing the original with the candidate. Accepted only
+    when the verdict is FAITHFUL, every point is confirmed and no problem is reported."""
+
+    verdict: Annotated[str, StringConstraints(pattern=r"^(FAITHFUL|NOT_FAITHFUL|UNCERTAIN)$")]
+    meaning_preserved: bool
+    facts_preserved: bool
+    negations_preserved: bool
+    nothing_omitted: bool
+    nothing_added: bool
+    prices_and_conditions_preserved: bool
+    problems: tuple[Annotated[str, StringConstraints(max_length=300)], ...] = ()  # model output: audit only, never shown
+    accepted: bool
+    prompt_id: NonEmptyStr
+    prompt_version: NonEmptyStr
+    provider_name: NonEmptyStr
+    model_name: NonEmptyStr
+    output_hash: Sha256Hex
+    verified_at: AwareDatetime
+
+
+class OperatorTranslation(CoreModel):
+    """The machine translation of one exact source text for operators (Stage 22c), and the durable
+    two-step job that produces it: translate (then deterministic checks), then verify independently.
+    Only the holder of the current ``claim_token`` may run or settle a step; each step makes at most
+    one model call per claim, so a crash or a provider failure repeats only that step.
+
+    Provenance: ``source_sha256`` is the SHA-256 of the exact text translated; ``source_kind`` /
+    ``source_id`` point at the record it was first requested for (a customer message's body or a
+    draft's body), which holds the text; both prompts and the model are part of the identity
+    (``prompt_version`` is "<translator>+<verifier>"). ``candidate_text`` is the unverified
+    translation (never shown); ``translated_text`` exists only on COMPLETED, after every fidelity
+    check (``checks``) and the accepted ``verification``."""
+
+    translation_id: EntityId
+    source_sha256: Sha256Hex
+    source_kind: NonEmptyStr  # EMAIL_MESSAGE (its body) or OUTBOUND_MESSAGE (its body)
+    source_id: EntityId
+    source_locale: LocaleTag | None = None  # when known (the customer's or the draft's language)
+    target_locale: LocaleTag
+    prompt_id: NonEmptyStr  # the translator prompt
+    prompt_version: NonEmptyStr  # "<translator version>+<verifier version>"
+    verifier_prompt_id: NonEmptyStr
+    model: NonEmptyStr  # provider:model, as configured
+    status: TranslationStatus = TranslationStatus.PENDING
+    due_at: AwareDatetime  # when it may be claimed next (CLAIMED: the lease expiry)
+    attempts: NonNegativeInt = 0  # translation runs started (each one may have made one model call)
+    verify_attempts: NonNegativeInt = 0  # verification runs started
+    claim_token: EntityId | None = None
+    claimed_by: NonEmptyStr | None = None
+    candidate_text: NonEmptyStr | None = None
+    translated_text: NonEmptyStr | None = None
+    checks: tuple[NonEmptyStr, ...] = ()  # the deterministic fidelity checks the candidate passed
+    verification: TranslationVerification | None = None
+    failure_code: NonEmptyStr | None = None  # a stable code, never provider text
+    translator_provider: NonEmptyStr | None = None  # the provider and model that actually translated
+    translator_model: NonEmptyStr | None = None
+    translator_output_hash: Sha256Hex | None = None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    finished_at: AwareDatetime | None = None
+    version: Version = 1
+
+    @property
+    def verifying(self) -> bool:
+        """The next step is the verification (a candidate exists and nothing is final)."""
+        return self.candidate_text is not None and self.translated_text is None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        claimed = self.status is TranslationStatus.CLAIMED
+        if claimed != (self.claim_token is not None and self.claimed_by is not None):
+            raise ValueError("claim_token and claimed_by are required for, and only allowed on, CLAIMED")
+        final = self.status in (TranslationStatus.COMPLETED, TranslationStatus.FAILED_FINAL)
+        if final != (self.finished_at is not None):
+            raise ValueError("finished_at is required for, and only allowed on, a final status")
+        if (self.status is TranslationStatus.COMPLETED) != (self.translated_text is not None):
+            raise ValueError("translated_text is required for, and only allowed on, COMPLETED")
+        if self.status is TranslationStatus.COMPLETED and (self.verification is None or not self.verification.accepted):
+            raise ValueError("a COMPLETED translation needs an accepted verification")
+        if self.status is TranslationStatus.VERIFYING and self.candidate_text is None:
+            raise ValueError("VERIFYING needs a candidate translation")
         return self

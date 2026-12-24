@@ -11,7 +11,15 @@ Two modes, never both:
   edits its card ("APPROVED — by <operator id>", no buttons left), pickers and
   confirmations replace the card in place, and every other answer (a refusal, "Already
   approved by ...", an unauthorized press) is a callback popup seen only by the presser.
-  Ordinary group messages get no response.
+  Ordinary group messages get no response. The one exception (Stage 22c): a "full text"
+  button sends that card's complete original or verified translation as messages, on request.
+
+Stage 22c, the operator language (``texts``): English by default, unchanged. In Ukrainian every
+operator-facing text is Ukrainian (technical codes in brackets), and a customer message or draft
+is shown as its verified machine translation first, then the authoritative original, which is
+what is approved and sent. Translations are only read and requested here (database only); the
+separate ``operator-translate-tick`` makes them, and ``refresh`` edits open cards afterwards
+without ever reopening a decided one.
 
 Every update:
 1. only the review chat(s) of the mode;
@@ -55,7 +63,9 @@ from app.integrations.telegram.auth import TelegramOperatorAuthenticator, creden
 from app.integrations.telegram.callbacks import Action, Callback, decode, encode
 from app.integrations.telegram.client import TelegramApi, Update
 from app.integrations.telegram.errors import TelegramCode, TelegramError
-from app.integrations.telegram.rendering import excerpt, fit, short
+from app.integrations.telegram.i18n import EN, EN_ACTIONS, Texts
+from app.integrations.telegram.rendering import clean, excerpt, fit, short
+from app.translation import EMAIL_MESSAGE, OUTBOUND_MESSAGE, TranslationState, TranslationStore, TranslationView
 from app.operator import (
     ApproveDraft,
     ApproveProposal,
@@ -83,7 +93,7 @@ from app.operator import (
     TakeOwnership,
     UpdateObjection,
 )
-from app.operator.models import EmailText, OperatorCredential
+from app.operator.models import DraftDetail, EmailText, OperatorCredential
 from app.orchestration import (
     ExecutionAction,
     ExecutionOwner,
@@ -94,6 +104,7 @@ from app.orchestration import (
 )
 from app.persistence import (
     Clock,
+    ConcurrencyError,
     ConfirmationStatus,
     Database,
     NotificationStatus,
@@ -102,26 +113,30 @@ from app.persistence import (
 )
 
 PROVIDER = "telegram"
-VIEW_ONLY = "View-only operator: action not permitted."
+VIEW_ONLY = EN["view_only"]
 CONFIRMATION_TTL = timedelta(minutes=5)
 NOTIFICATION_LEASE = timedelta(minutes=2)  # covers rendering a card; a submitted card is never re-leased
 REJECT_REASONS = tuple(RejectReason)
 LOST_REASONS = tuple(LostReason)
 Buttons = tuple[tuple[tuple[str, str], ...], ...]
-HELP = ("Commands:\n/queue - items that need you (first page)\n/status - provider status\n/help - this help\n\n"
-        "Review cards arrive here; buttons act through the normal operator commands and are re-checked first.")
+HELP = EN["help"]
 A = ExecutionAction
-LABELS = {
-    A.REVIEW_REPLY_DRAFT: "Reply draft to review", A.REVIEW_CAMPAIGN_DRAFT: "Campaign draft to review",
-    A.ESCALATION_REVIEW: "Escalation to review", A.REVIEW_QUALIFICATION: "Qualification to review",
-    A.CREATE_OPPORTUNITY: "Qualified: create the opportunity?", A.PREPARE_PROPOSAL: "Proposal to prepare",
-    A.REVIEW_PROPOSAL: "Proposal to approve", A.REVISE_PROPOSAL: "Proposal needs a revision",
-    A.PRESENT_PROPOSAL: "Approved proposal: presented?", A.REVIEW_TERM_REQUEST: "Customer term request",
-    A.HANDLE_OBJECTION: "Customer objection", A.CONFIRM_ACCEPTANCE: "Customer acceptance signal",
-    A.MARK_WON: "Accepted proposal: mark the lead WON?", A.DECIDE_LOSS: "Loss decision needed",
-    A.WAIT_FOR_OPERATOR: "Waiting for an operator", A.RESPOND_TO_CUSTOMER: "Customer wrote; nothing drafted",
-    A.QUALIFY_LEAD: "Qualification facts missing", A.RECONCILE_DISPATCH: "Dispatch recovery needs attention",
-}
+# Stage 22c: how much of each text a translated card shows (Telegram's limit is 4096 characters);
+# the rest is one button away. A full text is sent in parts of at most FULL_PART characters.
+CUSTOMER_TRANSLATION_BUDGET, CUSTOMER_ORIGINAL_BUDGET = 600, 450
+DRAFT_TRANSLATION_BUDGET, DRAFT_ORIGINAL_BUDGET = 900, 950
+FULL_PART = 3800
+# SHOW_FULL callbacks: which text (the callback's version field) and which form (its argument).
+PART_CUSTOMER_OF_DRAFT, PART_DRAFT, PART_CUSTOMER_OF_ESCALATION = 0, 1, 2
+FORM_ORIGINAL, FORM_TRANSLATION = 0, 1
+
+
+class TranslationNotVerifiedError(Exception):
+    """Ukrainian mode: an approval while a translation on the card is pending, failed or unverified."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -140,15 +155,21 @@ class TelegramConsole:
                  authorize: Callable[[OperatorCredential], str], operator_service: OperatorService,
                  orchestrator: SalesOrchestrator, status: Callable[[], str], page_size: int = 10,
                  worker_id: str = "local-worker", lease: timedelta = NOTIFICATION_LEASE,
-                 authorize_decision: Callable[[OperatorCredential], str] | None = None, bot_id: str) -> None:
+                 authorize_decision: Callable[[OperatorCredential], str] | None = None, bot_id: str,
+                 texts: Texts | None = None, translations: TranslationStore | None = None) -> None:
         """``authorize``: Stage 7 read authorization (who may use the console at all,
         view-only operators included). ``authorize_decision``: Stage 7 decision
         authorization, required before any button acts (default: ``authorize``).
         ``bot_id``: the numeric id of the bot this console speaks as (from getMe); cards are
-        tracked per bot, because a card's buttons reach only the bot that sent it."""
+        tracked per bot, because a card's buttons reach only the bot that sent it.
+        ``texts``: the operator language (default English). ``translations``: where machine
+        translations are requested and read (database only: the console never calls a model);
+        None: none are shown."""
         if not bot_id:
             raise ValueError("bot_id is required")
         self._bot_id = bot_id
+        self._t = texts or Texts("en")
+        self._translations = translations if self._t.translating else None
         self._db = db
         self._clock = clock
         self._api = api
@@ -176,14 +197,14 @@ class TelegramConsole:
             return self._handle_in_group_mode(update)
         if update.chat_type != "private":
             if update.kind == "callback_query" and update.callback_id:
-                self._ack(update.callback_id, "Not permitted here.")
+                self._ack(update.callback_id, self._t("not_permitted_here"))
             return "IGNORED_NOT_PRIVATE"  # nothing is ever written into a group
         operator = self._operator(update)
         if operator is None:
             if update.kind == "callback_query" and update.callback_id:
-                self._ack(update.callback_id, "Not authorized.")
+                self._ack(update.callback_id, self._t("not_authorized"))
             elif update.chat_id is not None:
-                self._send(update.chat_id, "Not authorized.")
+                self._send(update.chat_id, self._t("not_authorized"))
             return "UNAUTHORIZED"
         assert update.chat_id is not None and update.user_id is not None
         credential = credential_for(update.user_id, update.chat_id)
@@ -196,7 +217,7 @@ class TelegramConsole:
         if not self._operators.is_review_chat(update.chat_id, update.chat_type):
             # A private chat, another group, or this group under a new (migrated) id: fail closed.
             if update.kind == "callback_query" and update.callback_id:
-                self._ack(update.callback_id, "Not permitted here.")
+                self._ack(update.callback_id, self._t("not_permitted_here"))
             return "IGNORED_NOT_REVIEW_GROUP"
         operator = self._operator(update)
         if update.kind == "message":
@@ -206,7 +227,7 @@ class TelegramConsole:
                 return "UNAUTHORIZED"  # silently: no group noise
         elif operator is None:
             if update.callback_id:
-                self._ack(update.callback_id, "Not authorized.")
+                self._ack(update.callback_id, self._t("not_authorized"))
             return "UNAUTHORIZED"
         assert update.chat_id is not None and update.user_id is not None
         credential = credential_for(update.user_id, update.chat_id)
@@ -222,14 +243,14 @@ class TelegramConsole:
             if self._group is not None:
                 if (update.kind == "callback_query" and update.callback_id
                         and self._operators.is_review_chat(update.chat_id, update.chat_type) and self._operator(update)):
-                    self._ack(update.callback_id, "Could not complete. Check /queue before trying again.")
+                    self._ack(update.callback_id, self._t("could_not_complete_popup"))
                 return
             if update.chat_type != "private" or self._operator(update) is None:
                 return
             assert update.chat_id is not None
             if update.kind == "callback_query" and update.callback_id:
-                self._ack(update.callback_id, "Could not complete")
-            self._send(update.chat_id, "This could not be completed. Check /queue for the current state before trying again.")
+                self._ack(update.callback_id, self._t("could_not_complete_ack"))
+            self._send(update.chat_id, self._t("could_not_complete"))
         except Exception:  # noqa: BLE001 - UI only; the failure itself is already recorded
             pass
 
@@ -255,50 +276,56 @@ class TelegramConsole:
         assert update.chat_id is not None
         word = _command_word(update.text)
         if word in ("/start", "/help"):
-            role = "an operator" if self._may_decide(credential) else "a view-only operator (you can read, not decide)"
-            self._send(update.chat_id, f"You are authorized as {role}.\n\n" + HELP if word == "/start" else HELP)
+            role = self._t("role_operator") if self._may_decide(credential) else self._t("role_view_only")
+            text = self._t("authorized_as", role=role) + self._t("help") if word == "/start" else self._t("help")
+            self._send(update.chat_id, text)
         elif word == "/status":
             self._send(update.chat_id, fit(self._status()))
         elif word == "/queue":
             self._send(update.chat_id, self._queue_text())
         else:
-            self._send(update.chat_id, "Unknown command. " + HELP)
+            self._send(update.chat_id, self._t("unknown_command") + self._t("help"))
         return "COMMAND"
 
     def _callback(self, update: Update, credential: OperatorCredential, operator: str) -> str:
         assert update.chat_id is not None and update.callback_id is not None
         callback = decode(update.callback_data)
         if callback is None:
-            self._ack(update.callback_id, "Unknown action.")
+            self._ack(update.callback_id, self._t("unknown_action"))
             return "INVALID_CALLBACK"
+        if callback.action is Action.SHOW_FULL:
+            return self._show_full(update, callback, credential)  # read-only: view-only operators too
         if not self._may_decide(credential):
             # Every button starts or completes a decision (pickers and confirmations included).
             # A view-only operator sees the shared card, but nothing runs, nothing is written
             # and the card stays as it is: a popup only they see. The Stage 7 command would
             # refuse them too (OperatorViewOnlyError), so this is not the only guard.
-            self._ack(update.callback_id, VIEW_ONLY)
+            self._ack(update.callback_id, self._t("view_only"))
             return "VIEW_ONLY"
         try:
             reply = self._act(update, callback, credential, operator)
             outcome = "ACTION"
         except StaleCommandError:
-            reply, outcome = Reply("This item changed since the card was sent. A fresh card will follow if it still needs you.",
-                                   "Changed meanwhile", close_card=True), "STALE"
+            reply, outcome = Reply(self._t("changed"), self._t("changed_ack"), close_card=True), "STALE"
             if self._group is not None and (decided := self._decided(callback)) is not None:
                 # A late click on a card another operator (or this one) already decided: say
                 # who decided, change nothing, leave the already-edited card alone.
                 reply, outcome = Reply(decided, decided), "ALREADY_DECIDED"
         except CommandCollisionError:
-            reply, outcome = Reply("Already handled.", "Already handled", close_card=True), "ALREADY_HANDLED"
+            reply, outcome = Reply(self._t("already_handled"), self._t("already_handled_ack"), close_card=True), "ALREADY_HANDLED"
             if self._group is not None and (decided := self._decided(callback)) is not None:
                 reply, outcome = Reply(decided, decided), "ALREADY_DECIDED"
         except CommandRejectedError as exc:
-            codes = ", ".join(code.value for code in exc.codes)
-            reply, outcome = Reply(f"Not allowed now ({codes}).", "Not allowed now"), "REJECTED"
+            codes = self._t.codes(code.value for code in exc.codes)
+            reply, outcome = Reply(self._t("not_allowed", codes=codes), self._t("not_allowed_ack")), "REJECTED"
         except OperatorNotFoundError:
-            reply, outcome = Reply("Not found.", "Not found", close_card=True), "NOT_FOUND"
+            reply, outcome = Reply(self._t("not_found"), self._t("not_found_ack"), close_card=True), "NOT_FOUND"
         except OperatorUnauthorizedError:
-            reply, outcome = Reply("Not authorized.", "Not authorized"), "UNAUTHORIZED"
+            reply, outcome = Reply(self._t("not_authorized"), self._t("not_authorized_ack")), "UNAUTHORIZED"
+        except TranslationNotVerifiedError as exc:
+            reason = self._t.code(exc.code)
+            reply, outcome = Reply(self._t("approval_needs_translation", reason=reason),
+                                   self._t("translation_unverified_ack")), "TRANSLATION_UNVERIFIED"
         # Business work (if any) is committed: only now is Telegram told. Failures here are UI only.
         if self._group is not None:
             self._present_in_group(update, reply, outcome, operator, credential)
@@ -316,7 +343,8 @@ class TelegramConsole:
         assert update.chat_id is not None and update.callback_id is not None
         card = update.message_id
         if outcome != "ACTION" or card is None:
-            self._ack(update.callback_id, reply.text if outcome in ("ALREADY_DECIDED", "REJECTED") else reply.ack)
+            self._ack(update.callback_id,
+                      reply.text if outcome in ("ALREADY_DECIDED", "REJECTED", "TRANSLATION_UNVERIFIED") else reply.ack)
             # A stale or already-handled press never rewrites the shared card: it may already
             # show who decided, and a changed item gets a fresh card of its own.
             if outcome == "NOT_FOUND" and card is not None:
@@ -328,10 +356,13 @@ class TelegramConsole:
         elif reply.buttons:
             rows = reply.buttons
             if reply.back_to is not None:
-                rows = (*rows, (("Back", encode(Action.BACK, reply.back_to, 0)),))
+                rows = (*rows, ((self._t("btn_back"), encode(Action.BACK, reply.back_to, 0)),))
+            self._mark_card(update.chat_id, card, picker=True)  # a refresh never replaces a picker
             self._edit(update.chat_id, card, reply.text, rows)
         elif reply.close_card:
-            self._edit(update.chat_id, card, f"{reply.status or reply.ack.upper()} — by {operator}\n{reply.text}")
+            decided = self._t("decided_by", status=reply.status or reply.ack.upper(), operator=operator, text=reply.text)
+            self._mark_closed(update.chat_id, card, decided)  # durable first: a later refresh never reopens it
+            self._edit(update.chat_id, card, decided)
         # else: nothing on the card changes (a refusal was already shown as the popup)
 
     def _restore(self, chat_id: int, message_id: int, lead_id: str, credential: OperatorCredential, *, note: str) -> None:
@@ -342,6 +373,7 @@ class TelegramConsole:
             self._close(chat_id, message_id, note)
             return
         self._edit(chat_id, message_id, text, buttons)
+        self._mark_card(chat_id, message_id, picker=False, rendered=_rendered_hash(text, buttons))
 
     def _decided(self, cb: Callback | None) -> str | None:
         """For a draft that an operator already approved or rejected: who did (from the audit
@@ -357,7 +389,7 @@ class TelegramConsole:
         if not decisions:
             return None
         last = max(decisions, key=lambda e: (e.occurred_at, e.event_id))
-        return f"Already {_DECISIONS[last.event_type]} by {last.actor.id}."
+        return self._t("already_decided", decision=self._t(_DECISIONS[last.event_type]), actor=last.actor.id)
 
     # ---- Actions ------------------------------------------------------------------------------------
 
@@ -372,34 +404,41 @@ class TelegramConsole:
             draft = ops.get_draft(credential, cb.target)
             self._same(draft.version, cb.version)
             if act is Action.REJECT_DRAFT:
-                rows = tuple((((reason.value.replace("_", " ").title(), encode(Action.REJECT_DRAFT_REASON, cb.target, cb.version, i)),)
+                rows = tuple((((self._t.choice(reason.value), encode(Action.REJECT_DRAFT_REASON, cb.target, cb.version, i)),)
                               for i, reason in enumerate(REJECT_REASONS)))
-                return Reply("Why is the draft rejected?", "Choose a reason", rows,
+                return Reply(self._t("why_reject"), self._t("choose_reason"), rows,
                              back_to=draft.lead.lead_id if draft.lead is not None else None)
             if act is Action.APPROVE_DRAFT:
                 if draft.lead is None:
                     raise OperatorNotFoundError("lead")
+                # Ukrainian mode: never approve what the operator could not read in a verified translation,
+                # whichever button or callback asked (an old card, a forged press). Rejecting stays possible.
+                unverified = self._unverified(draft)
+                if unverified is not None:
+                    raise TranslationNotVerifiedError(unverified)
                 ops.approve_draft(credential, ApproveDraft(**ids, outbound_id=cb.target, draft_id=draft.draft_id,
                                                            content_hash=draft.content_hash, expected_outbound_version=draft.version,
                                                            expected_lead_version=draft.lead.version))
-                return Reply("Draft approved. It is sent only by the normal dispatch step.", "Approved", close_card=True,
-                             status="APPROVED")
+                return Reply(self._t("draft_approved"), self._t("approved_ack"), close_card=True,
+                             status=self._t("status_approved"))
             reason = _pick(REJECT_REASONS, cb.argument)
             ops.reject_draft(credential, RejectDraft(**ids, outbound_id=cb.target, draft_id=draft.draft_id,
                                                      expected_outbound_version=draft.version, reason=reason))
-            return Reply(f"Draft rejected ({reason.value}).", "Rejected", close_card=True, status="REJECTED")
+            return Reply(self._t("draft_rejected", reason=self._t.code(reason.value)), self._t("rejected_ack"), close_card=True,
+                         status=self._t("status_rejected"))
         if act in (Action.RESOLVE_NO_ACTION, Action.RESOLVE_REPLIED):
             escalation = ops.get_escalation(credential, cb.target)
             self._same(escalation.version, cb.version)
             disposition = EscalationResolution.NO_ACTION if act is Action.RESOLVE_NO_ACTION else EscalationResolution.OPERATOR_REPLIED
             ops.resolve_escalation(credential, ResolveEscalation(**ids, escalation_id=cb.target, expected_escalation_version=escalation.version,
                                                                  disposition=disposition, note="Resolved by the operator in Telegram."))
-            return Reply(f"Escalation resolved ({disposition.value}).", "Resolved", close_card=True)
+            return Reply(self._t("escalation_resolved", disposition=self._t.code(disposition.value)), self._t("resolved_ack"),
+                         close_card=True)
         if act is Action.TAKE_OWNERSHIP:
             lead = ops.get_lead(credential, cb.target)
             self._same(lead.version, cb.version)
             ops.take_ownership(credential, TakeOwnership(**ids, lead_id=cb.target, expected_lead_version=lead.version))
-            return Reply("You own this lead now: automation for it stopped.", "Owned", close_card=True)
+            return Reply(self._t("owned"), self._t("owned_ack"), close_card=True)
         if act in (Action.APPROVE_QUALIFICATION, Action.CREATE_OPPORTUNITY):
             view = ops.get_lead_pipeline(credential, cb.target)
             if act is Action.APPROVE_QUALIFICATION:
@@ -409,26 +448,25 @@ class TelegramConsole:
                 ops.approve_qualification(credential, ApproveQualification(
                     **ids, lead_id=cb.target, expected_lead_version=view.lead_version,
                     expected_qualification_version=view.qualification_version))
-                return Reply("Qualification approved.", "Approved", close_card=True)
+                return Reply(self._t("qualification_approved"), self._t("approved_ack"), close_card=True)
             self._same(view.lead_version, cb.version)
             ops.create_opportunity(credential, CreateOpportunity(**ids, lead_id=cb.target, expected_lead_version=view.lead_version))
-            return Reply("Opportunity created. Prepare the proposal in the operator console.", "Created", close_card=True)
+            return Reply(self._t("opportunity_created"), self._t("created_ack"), close_card=True)
         if act in (Action.APPROVE_PROPOSAL, Action.MARK_PRESENTED, Action.CONFIRM_ACCEPTANCE, Action.MARK_DECLINED):
             version = self._version("proposal_revisions", cb.target)
             self._same(version, cb.version)
             common = {**ids, "revision_id": cb.target, "expected_revision_version": version}
             if act is Action.APPROVE_PROPOSAL:
                 ops.approve_proposal(credential, ApproveProposal(**common))
-                return Reply("Proposal approved (terms and totals are now frozen).", "Approved", close_card=True)
+                return Reply(self._t("proposal_approved"), self._t("approved_ack"), close_card=True)
             if act is Action.MARK_PRESENTED:
                 ops.mark_proposal_presented(credential, MarkProposalPresented(**common))
-                return Reply("Proposal marked as presented.", "Presented", close_card=True)
+                return Reply(self._t("proposal_presented"), self._t("presented_ack"), close_card=True)
             if act is Action.CONFIRM_ACCEPTANCE:
                 ops.mark_proposal_accepted(credential, MarkProposalAccepted(**common))
-                return Reply("Acceptance confirmed. The lead is NOT won yet: that is a separate decision.", "Confirmed",
-                             close_card=True)
+                return Reply(self._t("acceptance_confirmed"), self._t("confirmed_ack"), close_card=True)
             ops.mark_proposal_declined(credential, MarkProposalDeclined(**common))
-            return Reply("Proposal marked as declined.", "Declined", close_card=True)
+            return Reply(self._t("proposal_declined"), self._t("declined_ack"), close_card=True)
         if act in (Action.APPROVE_TERM, Action.REJECT_TERM):
             with self._db.transaction() as uow:
                 request = uow.term_requests.get(cb.target)
@@ -440,41 +478,42 @@ class TelegramConsole:
             if act is Action.APPROVE_TERM:
                 ops.approve_term_request(credential, ApproveTermRequest(**ids, request_id=cb.target, expected_request_version=request.version,
                                                                         expected_term_version=term.version if term else None))
-                return Reply("Term request approved.", "Approved", close_card=True)
+                return Reply(self._t("term_approved"), self._t("approved_ack"), close_card=True)
             ops.reject_term_request(credential, RejectTermRequest(**ids, request_id=cb.target, expected_request_version=request.version,
                                                                   reason="Rejected by the operator in Telegram."))
-            return Reply("Term request rejected.", "Rejected", close_card=True)
+            return Reply(self._t("term_rejected"), self._t("rejected_ack"), close_card=True)
         if act is Action.ACKNOWLEDGE_OBJECTION:
             version = self._version("objections", cb.target)
             self._same(version, cb.version)
             ops.update_objection(credential, UpdateObjection(**ids, objection_id=cb.target, expected_objection_version=version,
                                                              status=ObjectionStatus.ACKNOWLEDGED))
-            return Reply("Objection acknowledged.", "Acknowledged", close_card=True)
+            return Reply(self._t("objection_acknowledged"), self._t("acknowledged_ack"), close_card=True)
         if act is Action.DISMISS_SIGNAL:
             version = self._version("commercial_signals", cb.target)
             self._same(version, cb.version)
             ops.dismiss_commercial_signal(credential, DismissCommercialSignal(**ids, signal_id=cb.target,
                                                                               expected_signal_version=version))
-            return Reply("Signal dismissed (not a customer decision).", "Dismissed", close_card=True)
+            return Reply(self._t("signal_dismissed"), self._t("dismissed_ack"), close_card=True)
         if act in (Action.WON, Action.LOST, Action.LOST_REASON, Action.DNC):
             lead = ops.get_lead(credential, cb.target)
             self._same(lead.version, cb.version)
             if act is Action.LOST:
-                rows = tuple((((reason.value.replace("_", " ").title(), encode(Action.LOST_REASON, cb.target, cb.version, i)),)
+                rows = tuple((((self._t.choice(reason.value), encode(Action.LOST_REASON, cb.target, cb.version, i)),)
                               for i, reason in enumerate(LOST_REASONS)))
-                return Reply("Why is the lead lost?", "Choose a reason", rows, back_to=cb.target)
+                return Reply(self._t("why_lost"), self._t("choose_reason"), rows, back_to=cb.target)
             argument = _pick(LOST_REASONS, cb.argument).value if act is Action.LOST_REASON else None
             terminal = {Action.WON: "WON", Action.LOST_REASON: "LOST", Action.DNC: "DNC"}[act]
             token = self._confirmation(update, operator, terminal, cb.target, lead.version, argument)
-            what = {"WON": "mark this lead WON", "LOST": f"mark this lead LOST ({argument})",
-                    "DNC": "put this contact on DO NOT CONTACT"}[terminal]
-            return Reply(f"Please confirm: {what}? This cannot be undone from here. Valid for 5 minutes.", "Confirm?",
-                         ((("Confirm", encode(Action.CONFIRM, token)), ("Cancel", encode(Action.CANCEL, token))),))
+            what = {"WON": self._t("confirm_won"), "LOST": self._t("confirm_lost", reason=self._t.code(argument or "")),
+                    "DNC": self._t("confirm_dnc")}[terminal]
+            return Reply(self._t("please_confirm", what=what), self._t("confirm_ack"),
+                         (((self._t("btn_confirm"), encode(Action.CONFIRM, token)),
+                           (self._t("btn_cancel"), encode(Action.CANCEL, token))),))
         if act in (Action.CONFIRM, Action.CANCEL):
             return self._confirm(update, cb, credential, operator)
         if act is Action.BACK and self._group is not None:
             self._ops.get_lead(credential, cb.target)  # authorizes, and the lead must exist
-            return Reply("This card is closed.", "Back", restore=cb.target)
+            return Reply(self._t("card_closed_back"), self._t("back_ack"), restore=cb.target)
         raise OperatorNotFoundError("action")
 
     def _recorded(self, command_id: str) -> bool:
@@ -513,20 +552,19 @@ class TelegramConsole:
         with self._db.transaction() as uow:
             pending = uow.operator_channel.get_confirmation(cb.target)
         if pending is None or pending.operator_id != operator or pending.chat_id != update.chat_id:
-            return Reply("This confirmation is not yours or does not exist.", "Not permitted")
+            return Reply(self._t("confirmation_not_yours"), self._t("not_permitted_ack"))
         command_id = stable_id("tgc", pending.confirmation_id)
         if pending.status is not ConfirmationStatus.PENDING or self._recorded(command_id):
             self._finish(pending, ConfirmationStatus.USED, now)  # no-op unless the crash fell between the two
             if self._group is not None:
                 raise CommandCollisionError(command_id)  # a popup: the shared card already shows the outcome
-            return Reply("Already handled.", "Already handled", close_card=True)
+            return Reply(self._t("already_handled"), self._t("already_handled_ack"), close_card=True)
         if cb.action is Action.CANCEL:
             self._finish(pending, ConfirmationStatus.CANCELLED, now)
-            return Reply("Cancelled. Nothing changed.", "Cancelled", close_card=True, restore=pending.target_id)
+            return Reply(self._t("cancelled"), self._t("cancelled_ack"), close_card=True, restore=pending.target_id)
         if pending.expires_at <= now:
             self._finish(pending, ConfirmationStatus.CANCELLED, now)
-            return Reply("This confirmation expired. Start again from a fresh card.", "Expired", close_card=True,
-                         restore=pending.target_id)
+            return Reply(self._t("expired"), self._t("expired_ack"), close_card=True, restore=pending.target_id)
         lead = self._ops.get_lead(credential, pending.target_id)
         if lead.version != pending.target_version:  # the lead changed after the operator decided
             self._finish(pending, ConfirmationStatus.CANCELLED, now)
@@ -538,9 +576,10 @@ class TelegramConsole:
             self._finish(pending, ConfirmationStatus.CANCELLED, now)  # refused: never reusable later
             raise
         self._finish(pending, ConfirmationStatus.USED, now)
-        done = {"WON": "Lead marked WON.", "LOST": f"Lead marked LOST ({pending.argument}).",
-                "DNC": "Contact is on do-not-contact; automation for it stopped."}[pending.action]
-        return Reply(done, "Done", close_card=True, status={"WON": "WON", "LOST": "LOST", "DNC": "DO NOT CONTACT"}[pending.action])
+        done = {"WON": self._t("done_won"), "LOST": self._t("done_lost", reason=self._t.code(pending.argument or "")),
+                "DNC": self._t("done_dnc")}[pending.action]
+        status = {"WON": "status_won", "LOST": "status_lost", "DNC": "status_dnc"}[pending.action]
+        return Reply(done, self._t("done_ack"), close_card=True, status=self._t(status))
 
     def _terminal(self, pending: OperatorConfirmation, ids: dict[str, str], credential: OperatorCredential) -> None:
         lead_id, version = pending.target_id, pending.target_version
@@ -630,7 +669,8 @@ class TelegramConsole:
                         return sent, failed, "RATE_LIMITED"  # no busy loop: the next pass continues
                     continue
                 sent += 1
-                self._settle(key, claim, NotificationStatus.SENT, message_id=message.message_id)
+                self._settle(key, claim, NotificationStatus.SENT, message_id=message.message_id,
+                             rendered=_rendered_hash(text, buttons))
         return sent, failed, None
 
     def _card_reader(self, chat_id: int) -> OperatorCredential:
@@ -692,7 +732,7 @@ class TelegramConsole:
             return token
 
     def _settle(self, key: str, token: str, status: NotificationStatus, *, phase: NotificationStatus = NotificationStatus.SUBMITTING,
-                error: str | None = None, message_id: int | None = None) -> bool:
+                error: str | None = None, message_id: int | None = None, rendered: str | None = None) -> bool:
         """Move the card from ``phase`` to ``status`` only for the current claim holder."""
         now = self._clock.now()
         with self._db.transaction() as uow:
@@ -701,100 +741,386 @@ class TelegramConsole:
                 return False  # a stale claim never moves the card
             uow.operator_channel.update_notification(OperatorNotification.model_validate(current.model_dump() | {
                 "status": status, "lease_expires_at": None, "provider_message_id": message_id,
-                "last_error_code": error, "updated_at": max(now, current.updated_at), "version": current.version + 1}),
+                "last_error_code": error, "rendered_hash": rendered if status is NotificationStatus.SENT else None,
+                "updated_at": max(now, current.updated_at), "version": current.version + 1}),
                 current.version)
         return True
 
     def card(self, plan: SalesExecutionPlan, credential: OperatorCredential) -> tuple[str, Buttons]:
         """A plain-text card and only the buttons the current plan allows."""
+        t = self._t
         lead = self._ops.get_lead(credential, plan.lead_id)
-        lines = [LABELS.get(plan.action, plan.action.value.replace("_", " ").title()),
-                 f"Lead {short(plan.lead_id)} - {lead.stage.value}, {lead.status.value}"]
+        lines = [t.action(plan.action.value),
+                 t("lead_line", lead=short(plan.lead_id), stage=t.code(lead.stage.value), status=t.code(lead.status.value))]
         if lead.contact_email:
-            lines.append(f"Contact: {lead.contact_email}")
+            lines.append(t("contact", email=lead.contact_email))
         elif lead.contact_email is None and plan.action in (A.REVIEW_REPLY_DRAFT, A.ESCALATION_REVIEW):
-            lines.append("Contact: anonymous website visitor")
+            lines.append(t("contact_visitor"))
         if plan.reasons:
-            lines.append("Why: " + ", ".join(plan.reasons))
+            lines.append(t("why") + t.codes(plan.reasons))
         if plan.blockers:
-            lines.append("Blocking: " + ", ".join(b.value for b in plan.blockers))
+            lines.append(t("blocking") + t.codes(b.value for b in plan.blockers))
         rows: list[tuple[tuple[str, str], ...]] = []
         action, refs = plan.action, plan.refs
         if action in (A.REVIEW_REPLY_DRAFT, A.REVIEW_CAMPAIGN_DRAFT) and refs.outbound_ids:
             draft = self._ops.get_draft(credential, refs.outbound_ids[0])
             website = draft.customer is not None and draft.customer.channel is Channel.WEBSITE
+            verified = True
+            full: list[tuple[str, str]] = []
             if draft.customer is not None:
-                lines.append(f"Channel: {draft.customer.channel.value}")
-                lines += _visitor_lines(draft.customer)
-                lines += ["", "Customer wrote (untrusted):", excerpt(draft.customer.body_text, 800)]
-            kind = "first touch" if draft.kind is OutboundKind.FIRST_TOUCH else draft.kind.value.lower().replace("_", " ")
-            heading = f"Draft {kind} (no subject on the website):" if website else f"Draft {kind} - subject: {excerpt(draft.generated_draft.subject, 150)}"
-            lines += ["", heading, excerpt(draft.generated_draft.body, 1500)]
+                lines.append(t("channel", channel=t.code(draft.customer.channel.value)))
+                lines += _visitor_lines(draft.customer, t)
+                if self._translations is None:
+                    lines += ["", t("customer_wrote"), excerpt(draft.customer.body_text, 800)]
+                else:
+                    language = draft.generated_classification.language if draft.generated_classification else None
+                    shown, ok, more = self._customer_section(draft.customer.message_id, language)
+                    lines += shown
+                    verified = verified and ok
+                    full += self._full_buttons(more, draft.outbound_id, PART_CUSTOMER_OF_DRAFT,
+                                               "btn_full_customer_original", "btn_full_customer_translation")
+            kind = t.kind(draft.kind.value)
+            heading = (t("draft_heading_website", kind=kind) if website
+                       else t("draft_heading", kind=kind, subject=excerpt(draft.generated_draft.subject, 150)))
+            if self._translations is None:
+                lines += ["", heading, excerpt(draft.generated_draft.body, 1500)]
+            else:
+                language = draft.generated_classification.language if draft.generated_classification else None
+                shown, ok, more = self._draft_section(draft.outbound_id, draft.generated_draft.body, language)
+                lines += ["", heading, *shown]
+                verified = verified and ok
+                full += self._full_buttons(more, draft.outbound_id, PART_DRAFT, "btn_full_draft_original",
+                                           "btn_full_draft_translation")
             if action is A.REVIEW_REPLY_DRAFT and not draft.evidence:
                 # Generated text that cites no approved knowledge: only the reviewer can catch an
                 # unsupported capability claim the deterministic checks cannot recognize.
-                lines.append("Note: this draft cites no approved knowledge. Check every factual statement.")
+                lines.append(t("no_evidence_note"))
             if draft.blockers:
-                lines.append("Approval blocked now: " + ", ".join(b.value for b in draft.blockers))
-            rows.append((("Approve", encode(Action.APPROVE_DRAFT, draft.outbound_id, draft.version)),
-                         ("Reject", encode(Action.REJECT_DRAFT, draft.outbound_id, draft.version))))
+                lines.append(t("approval_blocked") + t.codes(b.value for b in draft.blockers))
+            # The approval is always of the original, and in Ukrainian mode only once every translation on the
+            # card is verified (the action handler enforces it too); rejecting is always possible.
+            unverified = self._unverified(draft) if self._translations is not None else None
+            reject = (t("btn_reject"), encode(Action.REJECT_DRAFT, draft.outbound_id, draft.version))
+            if unverified is None and verified:
+                rows.append(((t("btn_approve"), encode(Action.APPROVE_DRAFT, draft.outbound_id, draft.version)), reject))
+            else:
+                lines.append(t("approval_blocked_translation", reason=t.code(unverified or "TRANSLATION_PENDING")))
+                rows.append((reject,))
+            rows += [tuple(full[i:i + 2]) for i in range(0, len(full), 2)]
         elif action is A.ESCALATION_REVIEW and refs.escalation_ids:
             escalation = self._ops.get_escalation(credential, refs.escalation_ids[0])
-            lines.append("Reasons: " + ", ".join(r.value for r in escalation.reasons))
+            lines.append(t("reasons") + t.codes(r.value for r in escalation.reasons))
+            if escalation.detail and self._t.translating:
+                lines.append(t("detail", detail=excerpt(t.detail(escalation.detail), 300)))
+            full = []
             if escalation.customer is not None:
-                lines.append(f"Channel: {escalation.customer.channel.value}")
-                lines += _visitor_lines(escalation.customer)
-                lines += ["", "Customer wrote (untrusted):", excerpt(escalation.customer.body_text, 800)]
-            row = [("Resolve: no action", encode(Action.RESOLVE_NO_ACTION, escalation.escalation_id, escalation.version)),
-                   ("Resolve: I replied", encode(Action.RESOLVE_REPLIED, escalation.escalation_id, escalation.version))]
+                lines.append(t("channel", channel=t.code(escalation.customer.channel.value)))
+                lines += _visitor_lines(escalation.customer, t)
+                if self._translations is None:
+                    lines += ["", t("customer_wrote"), excerpt(escalation.customer.body_text, 800)]
+                else:
+                    language = escalation.generated_classification.language if escalation.generated_classification else None
+                    shown, _, more = self._customer_section(escalation.customer.message_id, language)
+                    lines += shown
+                    full = self._full_buttons(more, escalation.escalation_id, PART_CUSTOMER_OF_ESCALATION,
+                                              "btn_full_customer_original", "btn_full_customer_translation")
+            row = [(t("btn_resolve_no_action"), encode(Action.RESOLVE_NO_ACTION, escalation.escalation_id, escalation.version)),
+                   (t("btn_resolve_replied"), encode(Action.RESOLVE_REPLIED, escalation.escalation_id, escalation.version))]
             rows.append(tuple(row))
             if lead.status is not LeadStatus.OPERATOR_OWNED:
-                rows.append((("Take ownership", encode(Action.TAKE_OWNERSHIP, lead.lead_id, lead.version)),))
+                rows.append(((t("btn_take_ownership"), encode(Action.TAKE_OWNERSHIP, lead.lead_id, lead.version)),))
+            if full:
+                rows.append(tuple(full))
         elif action is A.ESCALATION_REVIEW and lead.status is not LeadStatus.OPERATOR_OWNED:
-            rows.append((("Take ownership", encode(Action.TAKE_OWNERSHIP, lead.lead_id, lead.version)),))
+            rows.append(((t("btn_take_ownership"), encode(Action.TAKE_OWNERSHIP, lead.lead_id, lead.version)),))
         elif action is A.REVIEW_QUALIFICATION and not refs.conflict_ids:
             view = self._ops.get_lead_pipeline(credential, plan.lead_id)
             if view.qualification_version is not None:
                 missing = [g.field for g in view.gaps if g.reason == "MISSING_REQUIRED"]
-                lines.append("Still missing: " + ", ".join(missing) if missing else "All required facts are known.")
-                rows.append((("Approve qualification", encode(Action.APPROVE_QUALIFICATION, plan.lead_id, view.qualification_version)),))
+                lines.append(t("still_missing") + ", ".join(missing) if missing else t("all_known"))
+                rows.append(((t("btn_approve_qualification"), encode(Action.APPROVE_QUALIFICATION, plan.lead_id, view.qualification_version)),))
         elif action is A.CREATE_OPPORTUNITY:
-            rows.append((("Create opportunity", encode(Action.CREATE_OPPORTUNITY, plan.lead_id, lead.version)),))
+            rows.append(((t("btn_create_opportunity"), encode(Action.CREATE_OPPORTUNITY, plan.lead_id, lead.version)),))
         elif refs.revision_id and action in (A.REVIEW_PROPOSAL, A.PRESENT_PROPOSAL, A.CONFIRM_ACCEPTANCE, A.DECIDE_LOSS):
             version = self._version("proposal_revisions", refs.revision_id)
-            button = {A.REVIEW_PROPOSAL: ("Approve proposal", Action.APPROVE_PROPOSAL),
-                      A.PRESENT_PROPOSAL: ("Mark presented", Action.MARK_PRESENTED),
-                      A.CONFIRM_ACCEPTANCE: ("Confirm acceptance", Action.CONFIRM_ACCEPTANCE),
-                      A.DECIDE_LOSS: ("Proposal declined", Action.MARK_DECLINED)}[action]
-            rows.append(((button[0], encode(button[1], refs.revision_id, version)),))
+            button = {A.REVIEW_PROPOSAL: ("btn_approve_proposal", Action.APPROVE_PROPOSAL),
+                      A.PRESENT_PROPOSAL: ("btn_mark_presented", Action.MARK_PRESENTED),
+                      A.CONFIRM_ACCEPTANCE: ("btn_confirm_acceptance", Action.CONFIRM_ACCEPTANCE),
+                      A.DECIDE_LOSS: ("btn_proposal_declined", Action.MARK_DECLINED)}[action]
+            rows.append(((t(button[0]), encode(button[1], refs.revision_id, version)),))
         elif action is A.REVIEW_TERM_REQUEST and refs.request_ids:
             version = self._version("term_requests", refs.request_ids[0])
-            rows.append((("Approve term", encode(Action.APPROVE_TERM, refs.request_ids[0], version)),
-                         ("Reject term", encode(Action.REJECT_TERM, refs.request_ids[0], version))))
+            rows.append(((t("btn_approve_term"), encode(Action.APPROVE_TERM, refs.request_ids[0], version)),
+                         (t("btn_reject_term"), encode(Action.REJECT_TERM, refs.request_ids[0], version))))
         elif action is A.HANDLE_OBJECTION and refs.objection_ids:
             version = self._version("objections", refs.objection_ids[0])
-            rows.append((("Acknowledge objection", encode(Action.ACKNOWLEDGE_OBJECTION, refs.objection_ids[0], version)),))
+            rows.append(((t("btn_acknowledge_objection"), encode(Action.ACKNOWLEDGE_OBJECTION, refs.objection_ids[0], version)),))
         if action in (A.CONFIRM_ACCEPTANCE, A.DECIDE_LOSS) and refs.signal_ids:
             version = self._version("commercial_signals", refs.signal_ids[0])
-            rows.append((("Not a decision: dismiss", encode(Action.DISMISS_SIGNAL, refs.signal_ids[0], version)),))
+            rows.append(((t("btn_dismiss_signal"), encode(Action.DISMISS_SIGNAL, refs.signal_ids[0], version)),))
         terminal: list[tuple[str, str]] = []
         if action is A.MARK_WON:
-            terminal.append(("Won…", encode(Action.WON, lead.lead_id, lead.version)))
+            terminal.append((t("btn_won"), encode(Action.WON, lead.lead_id, lead.version)))
         if plan.owner is ExecutionOwner.OPERATOR:
-            terminal.append(("Lost…", encode(Action.LOST, lead.lead_id, lead.version)))
-        terminal.append(("Do not contact…", encode(Action.DNC, lead.lead_id, lead.version)))
+            terminal.append((t("btn_lost"), encode(Action.LOST, lead.lead_id, lead.version)))
+        terminal.append((t("btn_dnc"), encode(Action.DNC, lead.lead_id, lead.version)))
         rows.append(tuple(terminal))
         return fit("\n".join(lines)), tuple(rows)
 
+    # ---- Translations (Stage 22c: display only) ------------------------------------------------------------
+
+    def _source_text(self, kind: str, source_id: str) -> str | None:
+        """The exact stored text a translation is of (a customer message's or a draft's body)."""
+        with self._db.transaction() as uow:
+            if kind == EMAIL_MESSAGE:
+                message = uow.messages.get(source_id)
+                return message.body_text if message is not None else None
+            outbound = uow.outbound.get(source_id)
+            return outbound.body_final if outbound is not None else None
+
+    def _translation(self, kind: str, source_id: str, text: str, language: str | None) -> TranslationView:
+        assert self._translations is not None
+        return self._translations.request(kind, source_id, text, language)
+
+    def _status_lines(self, view: TranslationView) -> list[str]:
+        if view.state is TranslationState.PENDING:
+            return [self._t("tr_pending")]
+        return [self._t("tr_failed", reason=self._t.translation_failure(view.code or "FAILED"))]
+
+    def _customer_section(self, message_id: str, language: str | None) -> tuple[list[str], bool, tuple[bool, bool]]:
+        """The customer's message on a translated card: the verified translation first, then the
+        original (or, without a verified translation, a clear status and the original). Returns the
+        lines, whether a verified translation (or none needed) is shown, and which texts were cut."""
+        text = self._source_text(EMAIL_MESSAGE, message_id) or ""
+        view = self._translation(EMAIL_MESSAGE, message_id, text, language)
+        if view.state is TranslationState.NOT_NEEDED:
+            shown = _cut(text, CUSTOMER_TRANSLATION_BUDGET + CUSTOMER_ORIGINAL_BUDGET)
+            return ["", self._t("tr_customer_same_language"), shown], True, (shown != clean(text).strip(), False)
+        original = _cut(text, CUSTOMER_ORIGINAL_BUDGET if view.state is TranslationState.READY else
+                        CUSTOMER_TRANSLATION_BUDGET + CUSTOMER_ORIGINAL_BUDGET)
+        cut_original = original != clean(text).strip()
+        if view.state is TranslationState.READY and view.text is not None:
+            translated = _cut(view.text, CUSTOMER_TRANSLATION_BUDGET)
+            return (["", self._t("tr_customer_heading"), translated, "", self._t("tr_customer_original"), original], True,
+                    (cut_original, translated != clean(view.text).strip()))
+        return ["", *self._status_lines(view), self._t("tr_customer_original"), original], False, (cut_original, False)
+
+    def _draft_section(self, outbound_id: str, body: str, language: str | None) -> tuple[list[str], bool, tuple[bool, bool]]:
+        """The draft on a translated card: an exactly matching approved follow-up template in the
+        operator's language, else the verified machine translation, else a clear status; then always
+        the original, which is exactly what is sent."""
+        original = _cut(body, DRAFT_ORIGINAL_BUDGET)
+        cut_original = original != clean(body).strip()
+        template = self._template(body)
+        if template is not None:
+            return [self._t("tr_draft_template"), template, "", self._t("tr_draft_original"), original], True, (cut_original, False)
+        text = self._source_text(OUTBOUND_MESSAGE, outbound_id) or body
+        view = self._translation(OUTBOUND_MESSAGE, outbound_id, text, language)
+        if view.state is TranslationState.NOT_NEEDED:
+            shown = _cut(body, DRAFT_TRANSLATION_BUDGET + DRAFT_ORIGINAL_BUDGET)
+            return [shown], True, (shown != clean(body).strip(), False)
+        if view.state is TranslationState.READY and view.text is not None:
+            translated = _cut(view.text, DRAFT_TRANSLATION_BUDGET)
+            return ([self._t("tr_draft_translation"), translated, "", self._t("tr_draft_original"), original], True,
+                    (cut_original, translated != clean(view.text).strip()))
+        return [*self._status_lines(view), self._t("tr_draft_original"), original], False, (cut_original, False)
+
+    def _template(self, body: str) -> str | None:
+        """The approved follow-up template in the operator's language, when ``body`` exactly is one."""
+        return self._translations.approved_template(body) if self._translations is not None else None
+
+    def _unverified(self, draft: DraftDetail) -> str | None:
+        """Why approving ``draft`` must wait (Ukrainian mode), or None: the customer's message and the draft
+        must each need no translation, match an approved template, or have a verified translation."""
+        if self._translations is None:
+            return None
+        language = draft.generated_classification.language if draft.generated_classification else None
+        views = []
+        if draft.customer is not None:
+            text = self._source_text(EMAIL_MESSAGE, draft.customer.message_id) or ""
+            views.append(self._translation(EMAIL_MESSAGE, draft.customer.message_id, text, language))
+        if self._template(draft.generated_draft.body) is None:
+            text = self._source_text(OUTBOUND_MESSAGE, draft.outbound_id) or draft.generated_draft.body
+            views.append(self._translation(OUTBOUND_MESSAGE, draft.outbound_id, text, language))
+        if any(v.state is TranslationState.FAILED for v in views):
+            return "TRANSLATION_FAILED"
+        if not all(v.verified for v in views):
+            return "TRANSLATION_PENDING"
+        return None
+
+    def _full_buttons(self, cut: tuple[bool, bool], target: str, part: int, original_key: str,
+                      translation_key: str) -> list[tuple[str, str]]:
+        """Buttons for the complete original and the complete translation, when the card cut them (group
+        mode only: full texts are written only into the configured operator group)."""
+        if self._group is None:
+            return []
+        buttons = []
+        if cut[0]:
+            buttons.append((self._t(original_key), encode(Action.SHOW_FULL, target, part, FORM_ORIGINAL)))
+        if cut[1]:
+            buttons.append((self._t(translation_key), encode(Action.SHOW_FULL, target, part, FORM_TRANSLATION)))
+        return buttons
+
+    def _show_full(self, update: Update, cb: Callback, credential: OperatorCredential) -> str:
+        """Read-only: send the complete original (or verified translation) of a card's text, in
+        parts. Any operator who may read (view-only included); nothing is decided or written."""
+        assert update.chat_id is not None and update.callback_id is not None
+        if self._group is None:  # only into the configured, authorized operator group (never a private chat)
+            self._ack(update.callback_id, self._t("not_permitted_here"))
+            return "FULL_TEXT_NOT_PERMITTED"
+        try:
+            found = self._full_text(cb, credential)
+        except (OperatorNotFoundError, OperatorUnauthorizedError):
+            self._ack(update.callback_id, self._t("not_found_ack"))
+            return "NOT_FOUND"
+        if found is None:
+            self._ack(update.callback_id, self._t("full_unavailable_ack"))
+            return "FULL_TEXT_UNAVAILABLE"
+        what, lead_id, text = found
+        self._ack(update.callback_id, self._t("full_sent_ack"))
+        parts = [text[i:i + FULL_PART] for i in range(0, len(text), FULL_PART)] or [""]
+        for number, part in enumerate(parts, start=1):
+            self._send(update.chat_id, self._t("full_header", what=what, lead=short(lead_id), part=number, parts=len(parts))
+                       + "\n" + part)
+        return "FULL_TEXT"
+
+    def _full_text(self, cb: Callback, credential: OperatorCredential) -> tuple[str, str, str] | None:
+        part, form = cb.version, cb.argument
+        if part == PART_CUSTOMER_OF_ESCALATION:
+            escalation = self._ops.get_escalation(credential, cb.target)
+            customer, lead_id = escalation.customer, escalation.lead_id
+            language = escalation.generated_classification.language if escalation.generated_classification else None
+        elif part in (PART_CUSTOMER_OF_DRAFT, PART_DRAFT):
+            draft = self._ops.get_draft(credential, cb.target)
+            customer, lead_id = draft.customer, draft.lead.lead_id if draft.lead else ""
+            language = draft.generated_classification.language if draft.generated_classification else None
+            if part == PART_DRAFT:
+                text = self._source_text(OUTBOUND_MESSAGE, draft.outbound_id) or draft.generated_draft.body
+                if form == FORM_ORIGINAL:
+                    return self._t("full_draft_original"), lead_id, clean(text)
+                view = self._translation(OUTBOUND_MESSAGE, draft.outbound_id, text, language) if self._translations else None
+                return (self._t("full_draft_translation"), lead_id, clean(view.text)) if view and view.text else None
+        else:
+            raise OperatorNotFoundError("part")
+        if customer is None:
+            raise OperatorNotFoundError("customer message")
+        text = self._source_text(EMAIL_MESSAGE, customer.message_id) or customer.body_text
+        if form == FORM_ORIGINAL:
+            return self._t("full_customer_original"), lead_id, clean(text)
+        view = self._translation(EMAIL_MESSAGE, customer.message_id, text, language) if self._translations else None
+        return (self._t("full_customer_translation"), lead_id, clean(view.text)) if view and view.text else None
+
+    # ---- Card refresh (Stage 22c) -------------------------------------------------------------------------
+
+    def refresh(self, limit: int) -> int:
+        """Re-render at most ``limit`` delivered, open cards whose text changed since they were
+        written (a translation became ready or failed) and edit them in place. Telegram calls only:
+        never a model call. A card is refreshed only while its item is unchanged (the same plan
+        fingerprint) and no decision closed it; a refresh that raced a decision writes the decided
+        text back, so a decided card is never left reopened. Returns the number of cards edited."""
+        if self._translations is None:
+            return 0
+        with self._db.transaction() as uow:
+            cards = uow.operator_channel.list_open_cards(PROVIDER, self._bot_id, limit)
+        edited = 0
+        for card in cards:
+            if card.provider_message_id is None:
+                continue
+            try:
+                plan = self._orchestrator.plan(card.subject_id)
+            except OrchestrationNotFoundError:
+                continue
+            if plan.action.value != card.action or plan.fingerprint != card.plan_fingerprint:
+                continue  # the item changed: its buttons are stale anyway, and a fresh card follows
+            try:
+                text, buttons = self.card(plan, self._card_reader(card.chat_id))
+            except (OperatorNotFoundError, OperatorUnauthorizedError):
+                continue
+            rendered = _rendered_hash(text, buttons)
+            if rendered == card.rendered_hash or not self._still_open(card):
+                continue
+            try:
+                self._api.edit_message_text(card.chat_id, card.provider_message_id, text, buttons=buttons)
+            except TelegramError:
+                continue  # UI only: nothing recorded, so the next pass tries again
+            edited += 1
+            # Recorded only after the edit: an interrupted or failed edit is simply repeated next time.
+            self._mark_rendered(card, rendered)
+            self._repair_if_closed(card.notification_id)
+        return edited
+
+    def _still_open(self, card: OperatorNotification) -> bool:
+        with self._db.transaction() as uow:
+            current = uow.operator_channel.get_notification(card.notification_id)
+        return (current is not None and current.version == card.version and current.closed_at is None
+                and not current.showing_picker)
+
+    def _mark_rendered(self, card: OperatorNotification, rendered: str) -> bool:
+        now = self._clock.now()
+        try:
+            with self._db.transaction() as uow:
+                current = uow.operator_channel.get_notification(card.notification_id)
+                if current is None or current.version != card.version or current.closed_at is not None:
+                    return False  # closed or changed meanwhile: the closed card is repaired right after
+                uow.operator_channel.update_notification(OperatorNotification.model_validate(current.model_dump() | {
+                    "rendered_hash": rendered, "updated_at": max(now, current.updated_at), "version": current.version + 1}),
+                    current.version)
+        except ConcurrencyError:
+            return False
+        return True
+
+    def _repair_if_closed(self, notification_id: str) -> None:
+        """After a refresh edit: if a decision closed the card meanwhile, write its decided text back."""
+        with self._db.transaction() as uow:
+            current = uow.operator_channel.get_notification(notification_id)
+        if current is not None and current.closed_at is not None and current.provider_message_id is not None:
+            try:
+                self._api.edit_message_text(current.chat_id, current.provider_message_id, fit(current.closed_text or ""))
+            except TelegramError:
+                pass
+
+    def _mark_card(self, chat_id: int, message_id: int, *, picker: bool, rendered: str | None = None) -> None:
+        """Group mode: record that a picker replaced the card, or that the card is shown again."""
+        now = self._clock.now()
+        try:
+            with self._db.transaction() as uow:
+                current = uow.operator_channel.find_card(PROVIDER, chat_id, message_id)
+                if current is None or current.status is not NotificationStatus.SENT or current.closed_at is not None:
+                    return
+                changes: dict[str, object] = {"showing_picker": picker}
+                if rendered is not None:
+                    changes["rendered_hash"] = rendered
+                uow.operator_channel.update_notification(OperatorNotification.model_validate(current.model_dump() | changes | {
+                    "updated_at": max(now, current.updated_at), "version": current.version + 1}), current.version)
+        except ConcurrencyError:
+            pass
+
+    def _mark_closed(self, chat_id: int, message_id: int, text: str) -> None:
+        """Durably record that a decision (or refusal) closed this delivered card: it is never
+        refreshed again. Best effort: the decision itself is already committed."""
+        now = self._clock.now()
+        try:
+            with self._db.transaction() as uow:
+                current = uow.operator_channel.find_card(PROVIDER, chat_id, message_id)
+                if current is None or current.status is not NotificationStatus.SENT or current.closed_at is not None:
+                    return
+                uow.operator_channel.update_notification(OperatorNotification.model_validate(current.model_dump() | {
+                    "closed_at": now, "closed_text": fit(text), "updated_at": max(now, current.updated_at),
+                    "version": current.version + 1}), current.version)
+        except ConcurrencyError:
+            pass
+
     def _queue_text(self) -> str:
+        t = self._t
         everything = self._orchestrator.queue(ExecutionQueue.OPERATOR)
         page = everything[: self._page]
         if not page:
-            return "Nothing needs you right now."
-        lines = [f"{len(everything)} item(s) need you. First {len(page)}:"]
-        lines += [f"- {LABELS.get(p.action, p.action.value)} (lead {short(p.lead_id)})" for p in page]
+            return t("queue_empty")
+        lines = [t("queue_head", total=len(everything), page=len(page))]
+        lines += [t("queue_item", label=t.action(p.action.value) if t.translating else EN_ACTIONS.get(p.action.value, p.action.value),
+                    lead=short(p.lead_id)) for p in page]
         if len(everything) > len(page):
-            lines.append(f"... and {len(everything) - len(page)} more.")
+            lines.append(t("queue_more", more=len(everything) - len(page)))
         return fit("\n".join(lines))
 
     # ---- Telegram UI (best effort) ---------------------------------------------------------------------------
@@ -812,8 +1138,10 @@ class TelegramConsole:
             pass
 
     def _close(self, chat_id: int, message_id: int, note: str) -> None:
+        closed = self._t("closed", note=note)
+        self._mark_closed(chat_id, message_id, closed)
         try:
-            self._api.edit_message_text(chat_id, message_id, f"[{note}] This card is closed.")
+            self._api.edit_message_text(chat_id, message_id, closed)
         except TelegramError:
             pass
 
@@ -825,7 +1153,7 @@ class TelegramConsole:
             pass  # UI only: the business outcome (if any) is already committed
 
 
-_DECISIONS = {"OPERATOR_APPROVE_DRAFT": "approved", "OPERATOR_REJECT_DRAFT": "rejected"}
+_DECISIONS = {"OPERATOR_APPROVE_DRAFT": "decision_approved", "OPERATOR_REJECT_DRAFT": "decision_rejected"}
 
 
 def _command_word(text: str | None) -> str:
@@ -833,9 +1161,19 @@ def _command_word(text: str | None) -> str:
     return (text or "").strip().split(" ", 1)[0].split("@", 1)[0].lower()
 
 
-def _visitor_lines(customer: EmailText) -> list[str]:
+def _visitor_lines(customer: EmailText, t: Texts) -> list[str]:
     """What a website visitor typed about themselves: shown as a claim, never as a fact."""
-    return [f"Visitor says (unverified): {excerpt(customer.visitor_claim, 200)}"] if customer.visitor_claim else []
+    return [t("visitor_says", claim=excerpt(customer.visitor_claim, 200))] if customer.visitor_claim else []
+
+
+def _cut(text: str, limit: int) -> str:
+    """At most ``limit`` characters of ``text`` (cleaned), marked when cut."""
+    return excerpt(text, limit)
+
+
+def _rendered_hash(text: str, buttons: Buttons) -> str:
+    """What a card shows: its text and its buttons (labels and callback data)."""
+    return hashlib.sha256(repr((fit(text), buttons)).encode("utf-8")).hexdigest()
 
 
 class _Once:

@@ -30,6 +30,7 @@ from app.persistence.repositories.sqlite.knowledge_meta import SqliteKnowledgeSo
 from app.persistence.repositories.sqlite.leads import SqliteLeadRepository
 from app.persistence.repositories.sqlite.mailbox_sync import SqliteMailboxSyncRepository
 from app.persistence.repositories.sqlite.enrichment import SqliteEnrichmentJobRepository
+from app.persistence.repositories.sqlite.translations import SqliteOperatorTranslationRepository
 from app.persistence.repositories.sqlite.operator_channel import SqliteOperatorChannelRepository
 from app.persistence.repositories.sqlite.messages import SqliteEmailMessageRepository
 from app.persistence.repositories.sqlite.operator import (
@@ -72,6 +73,7 @@ __all__ = [
     "SqliteLeadRepository",
     "SqliteMailboxSyncRepository",
     "SqliteEnrichmentJobRepository",
+    "SqliteOperatorTranslationRepository",
     "SqliteOperatorChannelRepository",
     "SqliteOperatorCommandRepository",
     "SqliteOperatorResponseRepository",

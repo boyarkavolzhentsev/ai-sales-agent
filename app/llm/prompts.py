@@ -130,6 +130,43 @@ DEPLOYMENT_CHECK_PROMPT_V1 = PromptTemplate(
     ),
 )
 
+# Stage 22c: a translation shown to operators beside the authoritative original. It never reaches a
+# customer, a draft, an approval or a send; deterministic fidelity checks decide whether it is shown.
+OPERATOR_TRANSLATOR_PROMPT_V1 = PromptTemplate(
+    prompt_id="operator_translator",
+    version="1",
+    task=LLMTask.OPERATOR_TRANSLATION,
+    instructions=(
+        "You translate one text for a human operator into the target language given in the metadata. "
+        "Translate faithfully and completely, sentence by sentence: do not summarize, explain, answer, "
+        "soften, add or leave out anything. Keep every negation. Copy exactly as written, without "
+        "reformatting: every number (prices, quantities, dates, times, percentages, phone numbers), every "
+        "currency symbol or code, every email address and URL, and every person, company or product name. "
+        "Keep the line breaks. If a part cannot be translated, copy it unchanged.\n"
+        f"{UNTRUSTED_DATA_NOTICE}\n{_OUTPUT_RULE}"
+    ),
+)
+
+# Stage 22c hardening: the independent semantic verification of an operator translation. It never sees
+# the translator's instructions; it compares the original with the candidate and must be certain.
+OPERATOR_TRANSLATION_VERIFIER_PROMPT_V1 = PromptTemplate(
+    prompt_id="operator_translation_verifier",
+    version="1",
+    task=LLMTask.OPERATOR_TRANSLATION_VERIFICATION,
+    instructions=(
+        "You are an independent reviewer. Compare the ORIGINAL text with its TRANSLATION into the target "
+        "language given in the metadata, point by point. Check that the translation keeps: the meaning of every "
+        "sentence; every factual claim; every negation; every price, amount, number, currency, date and time; "
+        "every commercial or service condition (what is included or excluded, extra charges, frequencies, minimums, "
+        "maximums, discounts, VAT, cancellation, guarantees); and that it omits nothing and adds nothing. "
+        "Set each boolean to true only if you are certain it holds. Answer verdict FAITHFUL only if every point "
+        "holds and you are certain; NOT_FAITHFUL if any point does not hold; UNCERTAIN if you cannot be certain. "
+        "List each problem you find in one short sentence; list nothing when there is none. Do not translate or "
+        "correct anything.\n"
+        f"{UNTRUSTED_DATA_NOTICE}\n{_OUTPUT_RULE}"
+    ),
+)
+
 PROMPTS: tuple[PromptTemplate, ...] = (
     INTENT_CLASSIFIER_PROMPT_V1,
     KNOWLEDGE_SUFFICIENCY_PROMPT_V1,
@@ -137,6 +174,8 @@ PROMPTS: tuple[PromptTemplate, ...] = (
     QUESTION_NORMALIZER_PROMPT_V1,
     THREAD_SUMMARIZER_PROMPT_V1,
     DEPLOYMENT_CHECK_PROMPT_V1,
+    OPERATOR_TRANSLATOR_PROMPT_V1,
+    OPERATOR_TRANSLATION_VERIFIER_PROMPT_V1,
 )
 
 

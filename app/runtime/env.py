@@ -37,7 +37,7 @@ REQUIRED = (
 )
 OPTIONAL = ("APP_ID", "CODE_VERSION", "KILL_SWITCH_REASON", "WORKER_ID", "BATCH_LIMIT", "POLICY_VERSION",
             "WEB_HOST", "WEB_PORT", "WEB_DOCS_ENABLED", "KNOWLEDGE_LOCALE", "CONVERSATION_LOCALES", "OPERATOR_VIEW_ONLY_IDS",
-            "MAX_REPLY_RECIPIENTS_PER_DAY",
+            "MAX_REPLY_RECIPIENTS_PER_DAY", "OPERATOR_LOCALE",
             *sorted(INTEGRATION_VARIABLES))
 _DAYS = {"MON": Weekday.MONDAY, "TUE": Weekday.TUESDAY, "WED": Weekday.WEDNESDAY, "THU": Weekday.THURSDAY,
          "FRI": Weekday.FRIDAY, "SAT": Weekday.SATURDAY, "SUN": Weekday.SUNDAY}
@@ -86,9 +86,14 @@ def load_config(environ: Mapping[str, str], *, now: datetime) -> RuntimeConfig:
         docs_enabled=parser.boolean("WEB_DOCS_ENABLED") if values.get("WEB_DOCS_ENABLED", "").strip() else False,
     ))
     knowledge_locale = values.get("KNOWLEDGE_LOCALE", "").strip() or "en"
+    operator_locale = values.get("OPERATOR_LOCALE", "").strip().lower() or "en"
+    if operator_locale not in ("en", "uk"):
+        parser.fail("OPERATOR_LOCALE", "must be 'en' or 'uk'")
+        operator_locale = "en"
     languages = parser.build("languages", lambda: LanguageSettings(
         knowledge_locale=knowledge_locale,
         conversation_locales=_items(values.get("CONVERSATION_LOCALES", "")) or (knowledge_locale,),
+        operator_locale=operator_locale,
     ))
     operator_ids, view_only = _items(values["OPERATOR_IDS"]), _items(values.get("OPERATOR_VIEW_ONLY_IDS", ""))
     if set(operator_ids) & set(view_only):  # names only: which ids overlap is not echoed

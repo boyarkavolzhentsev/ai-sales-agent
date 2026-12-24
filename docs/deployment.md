@@ -165,6 +165,44 @@ Never commit the token or client file (`.gitignore` covers `.local/`, `token*.js
      supergroup (new id), presses fail closed until the variable is updated.
 3. `operator-sync` handles operator commands/buttons and sends new review cards; `/status` in
    the chat (or the group) shows a safe summary. Details: `docs/integrations.md`.
+4. **Operator language** (optional): `SALES_AGENT_OPERATOR_LOCALE=en` (default; the console is
+   unchanged) or `uk`. In Ukrainian every operator-facing text is Ukrainian (messages, menus,
+   buttons, statuses, escalation reasons and details, errors), with technical codes kept in
+   brackets, e.g. `Мову клієнта не визначено (LANGUAGE_UNCERTAIN)`. Commands stay `/queue`,
+   `/status`, `/help`; buttons on cards sent earlier keep working.
+   - A customer message and a draft are shown as their **machine translation first** (labelled,
+     "checked automatically"), then the **original**, which is authoritative: it is what the
+     approval checks (its hash) and exactly what is sent. A translation never changes a draft,
+     its hash, its version or the sent email, and is never shown to a customer.
+   - Translations are made only by `operator-translate-tick` (BILLABLE: two LLM calls per distinct
+     text; needs the LLM provider), its own scheduled process, never by `operator-sync` or
+     `service-tick`, so neither a button press nor Telegram polling ever waits for a model. Each
+     translation is two durable steps, each claimed before its one call and retried on its own
+     (backoff, at most 5 attempts per step): (1) translate, then deterministic checks: numbers,
+     currencies, percentages, email addresses, URLs, months, weekdays, negations and service
+     conditions (included / extra / without, minimum / maximum, per hour / day / week / month,
+     free, discount, VAT, cancellation, guarantee) must match the original; (2) an independent
+     verification call (its own prompt; it never sees the translator's) compares the original
+     with the translation for meaning, factual claims, negations, omissions, additions, prices and
+     commercial conditions. Only a `FAITHFUL` verdict with every point confirmed and no problem
+     reported is accepted; `NOT_FAITHFUL`, `UNCERTAIN` or an inconsistent answer rejects it for
+     good. Results, verdicts and provenance are stored (schema v15, `operator_translations`) and a
+     verified translation is reused for the same exact text, language, prompt versions and model
+     without another call. The verification is the same configured model: it lowers, but cannot
+     remove, the chance of a wrong translation, so the original is always on the card.
+   - Until both are verified the card says `Переклад готується…` (or, final, `Переклад
+     недоступний: <reason> (<code>)`), shows no approve button, and **an approval is refused by
+     the action handler** (whatever button or callback asked) with the reason; rejecting is always
+     possible. A failed translation keeps blocking the approval in Telegram: reject the draft (and
+     reply yourself) instead. The next `operator-sync` edits open cards in place when their
+     translation is ready; a card that a decision closed (or that shows a reason picker) is never
+     edited.
+   - Long texts are cut on the card. In group mode, `Повний оригінал листа`, `Повна чернетка
+     (оригінал)` and the matching translation buttons send the complete text into the configured
+     operator group (any operator who may read, view-only included); in private mode full texts
+     are not sent.
+   - A follow-up that is exactly an approved follow-up template is shown with the approved
+     Ukrainian template (no model call).
 
 ## 7. LLM and embeddings
 
@@ -191,7 +229,7 @@ python -m app.runtime service-tick --dispatch-approved
 
 which runs, once and in this order: `email-sync` (new customer mail through Stage 6),
 `ai-recovery-tick` (due AI enrichment retries), `operator-sync` (Telegram commands such as
-approvals, then new review cards), then `tick --dispatch-approved` (Stage 8 reconciliation,
+approvals, then new review cards, then card refreshes), then `tick --dispatch-approved` (Stage 8 reconciliation,
 campaign and follow-up drafts, dispatch of operator-approved messages). A failing phase is reported and the
 others still run. Equivalent separate entries (same commands, e.g. different cadences):
 
@@ -200,6 +238,13 @@ others still run. Equivalent separate entries (same commands, e.g. different cad
 * * * * *   python -m app.runtime operator-sync
 * * * * *   python -m app.runtime tick --dispatch-approved
 */5 * * * * python -m app.runtime ai-recovery-tick
+```
+
+With `SALES_AGENT_OPERATOR_LOCALE=uk` add a **separate** entry (its own process, never part of
+`service-tick`), so a slow model call never delays Telegram polling:
+
+```
+* * * * *   python -m app.runtime operator-translate-tick
 ```
 
 `execution-pass --dispatch-approved` (Stage 14: at most one action per lead) is an alternative
@@ -313,7 +358,9 @@ unchanged.
 1. Stop the scheduler (or set the kill switch) and let running commands finish.
 2. Back up the database (11) and the credentials.
 3. Deploy the new image/code.
-4. `python -m app.runtime init` (applies migrations; idempotent).
+4. `python -m app.runtime init` (applies migrations; idempotent). Every command applies pending
+   migrations when it starts, so the first command the new code runs migrates the database: take
+   the backup first (the Stage 22c release adds schema v15).
 5. `python -m app.runtime provider-status` and `python -m app.runtime deployment-check`.
 6. `python -m app.runtime knowledge-index` if knowledge or the embeddings settings changed.
 7. Resume the scheduler; watch `deployment-check` and the logs.

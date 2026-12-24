@@ -680,3 +680,34 @@ V14_WEBSITE_CHANNEL_SCHEMA: tuple[str, ...] = (
     "CREATE INDEX website_messages_due_idx ON website_messages (status, due_at)",
     "CREATE INDEX website_messages_conversation_idx ON website_messages (conversation_key)",
 )
+
+
+# ---- v15: operator translations (Stage 22c) --------------------------------------------------
+# One row per (exact source text, target language, prompt versions, model): the machine translation
+# shown to operators next to the authoritative original, and the durable two-step job that produces
+# it: translate (then deterministic checks), then an independent semantic verification; each step is
+# claimed with a CAS and a lease before its one model call, retried with bounded backoff on transient
+# provider failures, and final on a failed check or a rejected or uncertain verification. Rows hold
+# the (candidate and verified) translation, its provenance (the source's SHA-256, a pointer to the
+# source record, the prompts and model, the checks passed, the verification verdict) and codes:
+# never the source text itself (it stays in its own record) or a key. A translation is never read by
+# drafting or dispatch; in Ukrainian mode the Telegram approval requires it to be verified.
+# ``operator_notifications`` gains an index on the delivered Telegram message id, so a decision on
+# a card can find (and durably close) that card's record.
+V15_OPERATOR_TRANSLATIONS_SCHEMA: tuple[str, ...] = (
+    f"""CREATE TABLE operator_translations (
+        translation_id TEXT PRIMARY KEY,
+        source_sha256 TEXT NOT NULL CHECK (length(source_sha256) = 64),
+        target_locale TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        model TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('PENDING', 'CLAIMED', 'VERIFYING', 'RETRY_WAIT', 'COMPLETED', 'FAILED_FINAL')),
+        due_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        {_VERSIONED_DATA},
+        UNIQUE (source_sha256, target_locale, prompt_version, model)
+    ) STRICT""",
+    "CREATE INDEX operator_translations_due_idx ON operator_translations (status, due_at)",
+    "CREATE INDEX operator_notifications_message_idx ON operator_notifications "
+    "(provider, chat_id, json_extract(data, '$.provider_message_id'))",
+)

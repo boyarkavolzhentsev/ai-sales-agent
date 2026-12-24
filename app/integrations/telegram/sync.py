@@ -8,7 +8,10 @@
    content) and skipped, so one bad update never blocks the ones after it; an authorized
    operator is told (without detail) and can check /queue and press again;
 3. send at most ``limit`` new review cards (each once per chat and plan version, claimed
-   durably first, so concurrent passes never both send one card; see ``TelegramConsole.notify``).
+   durably first, so concurrent passes never both send one card; see ``TelegramConsole.notify``);
+4. Stage 22c: edit at most ``limit`` delivered, still-open cards in place whose text changed (a
+   machine translation became ready or failed; see ``TelegramConsole.refresh``). Translations are
+   made by the separate ``operator-translate-tick``: nothing here waits for a model.
 A rate limit or a Telegram outage ends the pass (no busy loop); the next pass continues.
 """
 
@@ -63,11 +66,12 @@ class OperatorChannelSync:
             if error is not None:
                 self.console.failed(update)  # after the failure record and cursor are durable
         sent, not_sent, stop = self.console.notify(limit)
+        refreshed = self.console.refresh(limit) if stop is None else 0  # Telegram edits only: never a model call
         partial = bool(failed or not_sent or stop)
         return OperatorSyncResult(status=OperatorSyncStatus.PARTIAL if partial else OperatorSyncStatus.OK,
                                   reason=f"TELEGRAM_{stop}" if stop else None, updates=sum(outcomes.values()),
                                   outcomes=outcomes, failed_updates=tuple(failed), notifications_sent=sent,
-                                  notifications_failed=not_sent, cursor=cursor)
+                                  notifications_failed=not_sent, cards_refreshed=refreshed, cursor=cursor)
 
     def _state(self) -> OperatorChannelState:
         now = self.clock.now()

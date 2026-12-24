@@ -54,6 +54,7 @@ from app.persistence.repositories.sqlite import (
     SqliteLeadRepository,
     SqliteMailboxSyncRepository,
     SqliteEnrichmentJobRepository,
+    SqliteOperatorTranslationRepository,
     SqliteOperatorChannelRepository,
     SqliteOperatorCommandRepository,
     SqliteOperatorResponseRepository,
@@ -117,6 +118,8 @@ class UnitOfWork:
         self.knowledge_embeddings = SqliteKnowledgeEmbeddingRepository(tx)
         # The durable website inbox (Stage 21).
         self.website = SqliteWebsiteRepository(tx)
+        # Machine translations for operators (Stage 22c).
+        self.translations = SqliteOperatorTranslationRepository(tx)
 
     def savepoint(self) -> AbstractContextManager[None]:
         """All-or-nothing sub-unit: writes inside it are undone if it raises, while the

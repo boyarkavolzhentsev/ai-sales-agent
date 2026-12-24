@@ -34,10 +34,14 @@ class Action(StrEnum):
     CONFIRM = "cf"
     CANCEL = "cx"
     BACK = "bk"  # group mode: restore the lead's current card in place (target: the lead id; version unused)
+    # Stage 22c, read-only (view-only operators too): send a card's complete text. Target: the draft or
+    # escalation; version: which text (0 customer message, 1 draft, 2 customer message of an escalation);
+    # argument: 0 the original, 1 the verified translation.
+    SHOW_FULL = "vf"
 
 
 TOKEN_ACTIONS = frozenset({Action.CONFIRM, Action.CANCEL})
-ARGUMENT_ACTIONS = frozenset({Action.REJECT_DRAFT_REASON, Action.LOST_REASON})
+ARGUMENT_ACTIONS = frozenset({Action.REJECT_DRAFT_REASON, Action.LOST_REASON, Action.SHOW_FULL})
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _TOKEN = re.compile(r"^[0-9a-f]{16}$")
 _NUMBER = re.compile(r"^[0-9]{1,9}$")  # ASCII only: str.isdigit() would accept other scripts

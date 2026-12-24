@@ -117,7 +117,7 @@ def test_the_observer_cannot_confirm_or_run_any_other_mutating_action(tmp_path: 
                                                      Action.CREATE_OPPORTUNITY, Action.APPROVE_QUALIFICATION,
                                                      Action.BACK) else outbound_id, 1,
                           0 if action in (Action.REJECT_DRAFT_REASON, Action.LOST_REASON) else None)
-              for action in Action]
+              for action in Action if action is not Action.SHOW_FULL]  # SHOW_FULL is read-only by design (Stage 22c)
     for data in forged:
         c.telegram.press(GROUP, data, user_id=CAROL, chat_type="supergroup", message_id=card.message_id)
     assert c.sync().outcomes == {"VIEW_ONLY": len(forged)}

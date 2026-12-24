@@ -29,6 +29,7 @@ from app.persistence.schema import (
     V12_AI_ENRICHMENT_JOBS_SCHEMA,
     V13_KNOWLEDGE_EMBEDDINGS_SCHEMA,
     V14_WEBSITE_CHANNEL_SCHEMA,
+    V15_OPERATOR_TRANSLATIONS_SCHEMA,
 )
 from app.persistence.serialization import to_utc_text
 
@@ -133,6 +134,11 @@ def v14_website_channel(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
+def v15_operator_translations(connection: sqlite3.Connection) -> None:
+    for statement in V15_OPERATOR_TRANSLATIONS_SCHEMA:
+        connection.execute(statement)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial_schema", v1_initial_schema),
     Migration(2, "quota_reservations", v2_quota_reservations),
@@ -148,6 +154,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(12, "ai_enrichment_jobs", v12_ai_enrichment_jobs),
     Migration(13, "knowledge_embeddings", v13_knowledge_embeddings),
     Migration(14, "website_channel", v14_website_channel, foreign_keys_off=True),
+    Migration(15, "operator_translations", v15_operator_translations),
 )
 
 

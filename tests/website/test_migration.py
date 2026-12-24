@@ -55,8 +55,8 @@ def rows(path: Path, sql: str) -> list[tuple[object, ...]]:
 
 def test_a_fresh_database_reaches_v14(tmp_path: Path) -> None:
     with Database(tmp_path / "fresh.sqlite3") as db:
-        assert db.initialize_schema(FrozenClock(NOW)) == latest_version() == 14
-    assert MIGRATIONS[-1].name == "website_channel"
+        assert db.initialize_schema(FrozenClock(NOW)) == latest_version() == 15
+    assert MIGRATIONS[13].name == "website_channel"  # v14 (v15 follows: operator translations)
     tables = {r[0] for r in rows(tmp_path / "fresh.sqlite3", "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"website_conversations", "website_messages"} <= tables
     assert not any("_v14" in name for name in tables)
@@ -69,8 +69,8 @@ def test_v13_upgrades_with_every_row_intact(tmp_path: Path) -> None:
                                                                      "knowledge_embeddings", "knowledge_chunks")}
     assert before["knowledge_embeddings"] and before["ai_enrichment_jobs"]
     with Database(path) as db:
-        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=1))) == 14
-        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=2))) == 14  # repeatable
+        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=1))) == 15
+        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=2))) == 15  # repeatable
         with db.transaction() as uow:
             contact = uow.contacts.get("ct_1")
             assert isinstance(contact, ProspectContact) and contact.email == "buyer@prospect.example" and contact.website_identity is None
@@ -80,7 +80,7 @@ def test_v13_upgrades_with_every_row_intact(tmp_path: Path) -> None:
         assert rows(path, f"SELECT * FROM {table}") == content, table
     assert rows(path, "SELECT contact_id, email, website_identity FROM contacts") == [("ct_1", "buyer@prospect.example", None)]
     assert rows(path, "PRAGMA foreign_key_check") == []
-    assert [r[0] for r in rows(path, "SELECT version FROM schema_version ORDER BY version")] == list(range(1, 15))
+    assert [r[0] for r in rows(path, "SELECT version FROM schema_version ORDER BY version")] == list(range(1, 16))
 
 
 def test_foreign_keys_still_point_at_contacts_after_the_rebuild(tmp_path: Path) -> None:

@@ -64,7 +64,7 @@ def test_prompt_registry_has_stable_unique_identities() -> None:
     from app.ai.prompts import AI_PROMPTS
     every = (*PROMPTS, *AI_PROMPTS)
     identities = [(p.prompt_id, p.version) for p in every]
-    assert len(set(identities)) == len(every) == 9 and len(PROMPTS) == 6
+    assert len(set(identities)) == len(every) == 11 and len(PROMPTS) == 8
     assert {p.task for p in every} == set(LLMTask) and len({p.task for p in every}) == len(every)
     assert all(UNTRUSTED_DATA_NOTICE in p.instructions for p in every)
 

@@ -38,6 +38,7 @@ from app.integrations.mailbox import MailboxSyncResult, SyncStatus
 from app.integrations.channel import OperatorSyncResult, OperatorSyncStatus
 from app.runtime.config import RuntimeMode
 from app.enrichment import AIRecoveryResult
+from app.translation import TranslationRunResult
 from app.knowledge import IndexStatus, IngestStatus, KnowledgeError, ingest_directory
 from app.runtime.container import Adapters, Capabilities, Services, build_services, configured_adapters, offline_adapters
 from app.runtime.errors import CapabilityUnavailableError, RuntimeBusyError, RuntimeNotReadyError, StartupError
@@ -339,6 +340,19 @@ class SalesAgentRuntime:
                 return AIRecoveryResult(status="SKIPPED", reason="LLM_NOT_CONFIGURED")
             return services.enrichment.recover(limit=limit or self._config.worker.batch_limit)
 
+    def operator_translate_tick(self, *, limit: int | None = None) -> TranslationRunResult:
+        """One bounded pass over due operator translations (Stage 22c): per translation one translation
+        call (then the deterministic checks) and one independent verification call. Run it as its own
+        scheduled process, never inside ``operator_sync`` or ``service_tick``: no model call, however
+        slow, ever delays Telegram polling. The next ``operator_sync`` edits the cards. Never drafts,
+        approves or sends anything; never waits or loops."""
+        with self._work() as services:
+            if services.translation_store is None:
+                return TranslationRunResult(status="SKIPPED", reason="OPERATOR_LANGUAGE_ENGLISH")
+            if services.translation_worker is None:
+                return TranslationRunResult(status="SKIPPED", reason="LLM_NOT_CONFIGURED")
+            return services.translation_worker.run(limit=limit or self._config.worker.batch_limit)
+
     def service_tick(self, *, dispatch_approved: bool = False, correlation_id: str | None = None) -> ServiceTickResult:
         """One bounded operating cycle for a single scheduler entry (Stage 20), composed only
         of the existing one-shot passes, in this order: ``email_sync`` (new customer mail
@@ -347,7 +361,8 @@ class SalesAgentRuntime:
         ``tick`` (Stage 8 reconciliation, campaign and follow-up drafts, and dispatch of
         operator-approved messages only when ``dispatch_approved``). Each phase keeps its own bounds, transactions, claims and idempotency;
         a failing phase is reported and the next one still runs. Runs once: no loop, no
-        sleep. Never runs ``knowledge-index`` (billable; run it explicitly)."""
+        sleep. Never runs ``knowledge-index`` (billable; run it explicitly) or ``operator_translate_tick``
+        (Stage 22c: model calls that may be slow run in their own process, so they never delay polling)."""
         correlation = correlation_id or self._correlation("service-tick")
         errors: list[ItemError] = []
         phases: dict[str, object] = {}
@@ -409,29 +424,38 @@ class SalesAgentRuntime:
                                   authorize_decision=lambda credential: authorize(authenticator, config, credential),
                                   operator_service=services.operator, orchestrator=services.orchestrator,
                                   status=self._status_text, page_size=10, worker_id=self._config.worker.worker_id,
-                                  bot_id=str(channel.bot.bot_id))
+                                  bot_id=str(channel.bot.bot_id), texts=self._texts, translations=services.translation_store)
         return replace(services, operator_channel=OperatorChannelSync(db=self._db, clock=self._clock, api=channel.api,
                                                                       console=console, bot=channel.bot))
 
+    @property
+    def _texts(self) -> "Texts":
+        from app.integrations.telegram.i18n import Texts
+        return Texts(self._config.languages.operator_locale)
+
     def _status_text(self) -> str:
         """Safe status for an authorized operator: states and capabilities, never secrets."""
-        lines = [f"Runtime: {self._state.value}, mode {self._config.mode.value}"]
+        t = self._texts
+        lines = [t("status_runtime", state=self._state.value, mode=self._config.mode.value)]
         if self._integrations is not None:
             lines += [f"{p.category.value}: {p.provider} {p.state.value}" for p in self._integrations.providers]
         capabilities = self._capability_report()
-        lines.append("Capabilities: " + ", ".join(name for name, on in capabilities.model_dump().items() if on))
+        lines.append(t("status_capabilities") + ", ".join(name for name, on in capabilities.model_dump().items() if on))
         if self._services is not None and self._services.enrichment is not None:
             counts = self._services.enrichment.counts()
-            lines.append(f"AI enrichment: {counts.get('RETRY_WAIT', 0)} waiting to retry, "
-                         f"{counts.get('FAILED_FINAL', 0)} failed (need an operator)")
+            lines.append(t("status_enrichment", waiting=counts.get("RETRY_WAIT", 0), failed=counts.get("FAILED_FINAL", 0)))
+        if self._services is not None and self._services.translation_store is not None:
+            counts = self._services.translation_store.counts()
+            pending = sum(counts.get(s, 0) for s in ("PENDING", "CLAIMED", "RETRY_WAIT"))
+            lines.append(t("status_translations", pending=pending, ready=counts.get("COMPLETED", 0),
+                           failed=counts.get("FAILED_FINAL", 0)))
         if self._services is not None and self._services.website_inbox is not None:
             counts = self._services.website_inbox.counts()
             waiting = sum(counts.get(s, 0) for s in ("ACCEPTED", "CLAIMED", "RETRY_WAIT"))
             unknown = 0
             if self._services.dispatch is not None:
                 unknown = sum(1 for a in self._services.dispatch.list_unresolved() if a.channel.value == "WEBSITE")
-            lines.append(f"Website: {waiting} messages waiting, {counts.get('FAILED_FINAL', 0)} failed (need an operator), "
-                         f"{unknown} deliveries unknown (check the website)")
+            lines.append(t("status_website", waiting=waiting, failed=counts.get("FAILED_FINAL", 0), unknown=unknown))
         return "\n".join(lines)
 
     def _build_provider_adapters(self) -> None:

@@ -39,6 +39,7 @@ from app.integrations.mailbox import MailboxReader, MailboxSync
 from app.integrations.website.inbox import WebsiteInbox
 from app.knowledge import KnowledgeIndexer, LexicalRetriever, SemanticRetriever
 from app.llm import LLMTransport, StructuredLLM
+from app.translation import TranslationConfig, TranslationStore, TranslationWorker
 from app.operator import OperatorAuthenticator, OperatorCredential, OperatorService
 from app.commercial import CommercialExtractor, CommercialService, PriceCatalog
 from app.orchestration import ExecutionCapabilities, OrchestratorConfig, SalesOrchestrator
@@ -161,6 +162,11 @@ class Services:
     enrichment: EnrichmentService | None = None  # durable Stage 12/13 extraction jobs (Stage 18)
     knowledge_indexer: KnowledgeIndexer | None = None  # embeds approved chunks (Stage 19)
     website_inbox: WebsiteInbox | None = None  # the durable website inbox (Stage 21)
+    # Stage 22c: machine translations for operators. The store (database only) is read and
+    # requested by the console while rendering cards; the worker (model calls) runs only in the
+    # separate ``operator-translate-tick``. None when the operator language is English.
+    translation_store: TranslationStore | None = None
+    translation_worker: TranslationWorker | None = None
 
 
 def build_services(db: Database, clock: Clock, config: RuntimeConfig, adapters: Adapters) -> Services:
@@ -207,6 +213,15 @@ def build_services(db: Database, clock: Clock, config: RuntimeConfig, adapters: 
                            if adapter is not None})
         enrichment = EnrichmentService(db, clock, pipeline=pipeline, commercial=commercial, load_result=inbound.final_result,
                                        kinds=kinds, worker_id=config.worker.worker_id)
+    translation_store = translation_worker = None
+    if config.languages.operator_locale != "en":
+        llm_settings = config.integrations.llm
+        translation_config = TranslationConfig(target_locale=config.languages.operator_locale,
+                                               model=f"{llm_settings.provider.value}:{llm_settings.model or 'default'}")
+        translation_store = TranslationStore(db, clock, translation_config, sender=config.sender)
+        if adapters.llm_transport is not None:
+            translation_worker = TranslationWorker(db, clock, StructuredLLM(adapters.llm_transport, clock), translation_config,
+                                                   worker_id=config.worker.worker_id)
     return Services(
         operator=OperatorService(db, clock, config.operator_config(), adapters.authenticator, config.pipeline,
                                  config.commercial, adapters.price_catalog),
@@ -224,6 +239,8 @@ def build_services(db: Database, clock: Clock, config: RuntimeConfig, adapters: 
         enrichment=enrichment,
         knowledge_indexer=indexer,
         website_inbox=_website_inbox(db, clock, config) if adapters.website_transport is not None else None,
+        translation_store=translation_store,
+        translation_worker=translation_worker,
     )
 
 

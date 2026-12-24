@@ -102,7 +102,7 @@ def test_only_the_runtime_depends_on_the_integration_layer() -> None:
 def test_no_schema_change() -> None:
     # Stage 15 changed no schema; v10..v14 are Stages 16/17/18/19/21 (mailbox sync, operator channel, AI enrichment
     # jobs, knowledge embeddings, the website channel).
-    assert MIGRATIONS[8].name == "commercial_decisioning" and latest_version() == len(MIGRATIONS) == 14
+    assert MIGRATIONS[8].name == "commercial_decisioning" and latest_version() == len(MIGRATIONS) == 15
 
 
 def test_no_real_secret_shapes_in_tracked_text() -> None:

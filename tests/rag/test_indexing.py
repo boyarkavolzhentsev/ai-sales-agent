@@ -283,8 +283,8 @@ def test_a_crashed_claim_blocks_until_its_lease_expires(db: Database) -> None:
 def test_a_fresh_database_has_the_minimal_embedding_tables(tmp_path: Path) -> None:
     path = tmp_path / "fresh.sqlite3"
     with Database(path) as db:
-        assert db.initialize_schema(FrozenClock(NOW)) == latest_version() == 14
-        assert db.initialize_schema(FrozenClock(NOW)) == 14  # repeatable
+        assert db.initialize_schema(FrozenClock(NOW)) == latest_version() == 15
+        assert db.initialize_schema(FrozenClock(NOW)) == 15  # repeatable
     raw = sqlite3.connect(path)
     try:
         assert MIGRATIONS[12].name == "knowledge_embeddings"
@@ -316,11 +316,11 @@ def test_a_v12_database_upgrades_intact_and_repeatably(tmp_path: Path, kb: Path)
         lead_id = opportunity_lead(db)
         before = (lead(db, lead_id), active_opportunity(db, lead_id), sorted(all_chunk_texts(db).items()), jobs(db))
     with Database(path) as db:
-        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=1))) == 14
-        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=2))) == 14
+        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=1))) == 15
+        assert db.initialize_schema(FrozenClock(NOW + timedelta(days=2))) == 15
         assert (lead(db, lead_id), active_opportunity(db, lead_id), sorted(all_chunk_texts(db).items()), jobs(db)) == before
         assert chunk_ids(db) == []  # nothing backfilled: indexing is an explicit command
-    assert current_version(sqlite3.connect(path)) == 14
+    assert current_version(sqlite3.connect(path)) == 15
 
 
 def test_no_key_or_text_is_stored_with_the_vectors(tmp_path: Path, db: Database) -> None:

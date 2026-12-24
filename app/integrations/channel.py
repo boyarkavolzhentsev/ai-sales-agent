@@ -23,4 +23,5 @@ class OperatorSyncResult(CoreModel):
     failed_updates: tuple[int, ...] = ()
     notifications_sent: int = 0
     notifications_failed: int = 0
+    cards_refreshed: int = 0  # Stage 22c: delivered cards edited in place (a translation became ready)
     cursor: int | None = None

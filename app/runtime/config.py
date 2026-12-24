@@ -10,7 +10,7 @@ dumps or errors). See ``app.integrations``.
 
 from datetime import timedelta
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, Field, model_validator
 
@@ -82,6 +82,10 @@ class LanguageSettings(CoreModel):
 
     knowledge_locale: LocaleTag = "en"
     conversation_locales: Annotated[tuple[LocaleTag, ...], Field(min_length=1)] = ("en",)
+    # Stage 22c: the language of the Telegram operator console. English (default) keeps the console
+    # as it was; Ukrainian translates every operator-facing text and shows customer messages and
+    # drafts with a verified machine translation beside the authoritative original.
+    operator_locale: Literal["en", "uk"] = "en"
 
     @model_validator(mode="after")
     def _check(self) -> Self:

@@ -76,6 +76,22 @@ class SqliteOperatorChannelRepository:
         ensure_updated(cursor, self._tx, "SELECT 1 FROM operator_notifications WHERE notification_id = ?",
                        (notification.notification_id,), f"operator notification {notification.notification_id}")
 
+    def find_card(self, provider: str, chat_id: int, message_id: int) -> OperatorNotification | None:
+        """The delivered card with this Telegram message id in this chat (Stage 22c)."""
+        row = self._tx.fetch_one(
+            "SELECT data FROM operator_notifications WHERE provider = ? AND chat_id = ? "
+            "AND json_extract(data, '$.provider_message_id') = ? ORDER BY notification_id LIMIT 1",
+            (provider, chat_id, message_id))
+        return load(OperatorNotification, row)
+
+    def list_open_cards(self, provider: str, bot_id: str, limit: int) -> list[OperatorNotification]:
+        """Delivered (SENT) cards of this bot that no decision closed, oldest first (Stage 22c)."""
+        rows = self._tx.fetch_all(
+            "SELECT data FROM operator_notifications WHERE provider = ? AND status = 'SENT' "
+            "AND json_extract(data, '$.bot_id') = ? AND json_extract(data, '$.closed_at') IS NULL "
+            "ORDER BY updated_at, notification_id LIMIT ?", (provider, bot_id, limit))
+        return load_all(OperatorNotification, rows)
+
     # ---- Confirmations ------------------------------------------------------------------------------
 
     def notification_counts(self) -> dict[str, int]:
