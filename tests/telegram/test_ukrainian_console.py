@@ -143,7 +143,7 @@ def test_in_ukrainian_the_first_decision_wins_and_the_second_operator_is_told_wh
     assert card.text.startswith("Чернетка кампанії на перевірку") and "Схвалити оригінал" not in str(card.buttons)
     # The campaign touch's translation becomes verified (the deterministic checks are not what this test is about).
     c.app.services.translation_worker._llm = StubLLM(translate=lambda text: "Добрий день! Ми пропонуємо прибирання офісів.")  # noqa: SLF001
-    monkeypatch.setattr(service, "fidelity_problems", lambda *_: ())
+    monkeypatch.setattr(service, "assess", lambda *_: ((), ()))
     assert c.app.operator_translate_tick().completed == 1
     c.sync()
     approve = button(c.telegram.edited_buttons[-1], "Схвалити оригінал")

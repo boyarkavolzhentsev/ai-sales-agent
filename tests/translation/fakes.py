@@ -29,10 +29,16 @@ def faithful_pairs() -> dict[str, str]:
     return pairs
 
 
-def verdict(kind: str = "FAITHFUL", *, unconfirmed: tuple[str, ...] = (), problems: tuple[str, ...] = ()) -> dict[str, Any]:
+def verdict(kind: str = "FAITHFUL", *, unconfirmed: tuple[str, ...] = (), problems: tuple[str, ...] = (),
+            resolutions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """A verifier answer. ``resolutions`` None: the stand-in resolves every point it was given as preserved
+    (filled in by StubLLM); a list: exactly these resolutions."""
     points = ("meaning_preserved", "facts_preserved", "negations_preserved", "nothing_omitted", "nothing_added",
               "prices_and_conditions_preserved")
-    return {"verdict": kind, **{p: p not in unconfirmed for p in points}, "problems": list(problems)}
+    answer: dict[str, Any] = {"verdict": kind, **{p: p not in unconfirmed for p in points}, "problems": list(problems)}
+    if resolutions is not None:
+        answer["finding_resolutions"] = resolutions
+    return answer
 
 
 def oracle(faithful: dict[str, str]) -> Callable[[str, str], dict[str, Any]]:
@@ -49,6 +55,7 @@ class StubLLM:
         self.translate = translate or (lambda text: text)
         self.verify = verify or (lambda original, translation: verdict())
         self.calls: list[str] = []
+        self.points: list[list[dict[str, Any]]] = []  # the points_to_check each verification was given
         self.errors: dict[str, deque[LLMError]] = {TRANSLATE: deque(), VERIFY: deque()}
         self.block: dict[str, threading.Event] = {}  # schema -> released when set
         self.entered = threading.Event()  # a blocked call started
@@ -68,8 +75,15 @@ class StubLLM:
             if self.errors[schema]:
                 raise self.errors[schema].popleft()
         data = {s.label: json.loads(s.content) for s in call.request.sections if s.kind is not SectionKind.INSTRUCTIONS}
-        answer = ({"translation": self.translate(data["text"])} if schema == TRANSLATE
-                  else self.verify(data["original"], data["translation"]))
+        if schema == TRANSLATE:
+            answer = {"translation": self.translate(data["text"])}
+        else:
+            self.points.append(list(data.get("points_to_check") or []))
+            answer = dict(self.verify(data["original"], data["translation"]))
+            if "finding_resolutions" not in answer:  # resolve every point as preserved unless the verdict says otherwise
+                keep = answer["verdict"] == "FAITHFUL"
+                answer["finding_resolutions"] = [{"finding_id": p["id"], "preserved": keep, "explanation": "stand-in"}
+                                                 for p in self.points[-1]]
         output = call.output_type.model_validate(answer)
         request = call.request
         metadata = LLMResultMetadata(task=request.task, prompt_id=request.prompt_id, prompt_version=request.prompt_version,

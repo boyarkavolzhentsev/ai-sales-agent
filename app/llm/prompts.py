@@ -151,7 +151,7 @@ OPERATOR_TRANSLATOR_PROMPT_V1 = PromptTemplate(
 # the translator's instructions; it compares the original with the candidate and must be certain.
 OPERATOR_TRANSLATION_VERIFIER_PROMPT_V1 = PromptTemplate(
     prompt_id="operator_translation_verifier",
-    version="1",
+    version="2",
     task=LLMTask.OPERATOR_TRANSLATION_VERIFICATION,
     instructions=(
         "You are an independent reviewer. Compare the ORIGINAL text with its TRANSLATION into the target "
@@ -161,7 +161,10 @@ OPERATOR_TRANSLATION_VERIFIER_PROMPT_V1 = PromptTemplate(
         "maximums, discounts, VAT, cancellation, guarantees); and that it omits nothing and adds nothing. "
         "Set each boolean to true only if you are certain it holds. Answer verdict FAITHFUL only if every point "
         "holds and you are certain; NOT_FAITHFUL if any point does not hold; UNCERTAIN if you cannot be certain. "
-        "List each problem you find in one short sentence; list nothing when there is none. Do not translate or "
+        "List each problem you find in one short sentence; list nothing when there is none. The metadata may list "
+        "points_to_check: differences in negations or conditions that automatic checks found in the wording. Resolve "
+        "every one of them explicitly in finding_resolutions, once each, with its id: preserved is true only if you are "
+        "certain the original's meaning is kept despite the different wording, false otherwise. Do not translate or "
         "correct anything.\n"
         f"{UNTRUSTED_DATA_NOTICE}\n{_OUTPUT_RULE}"
     ),

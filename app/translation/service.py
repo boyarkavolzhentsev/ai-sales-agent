@@ -37,8 +37,8 @@ from app.llm.models import SectionKind
 from app.llm.prompts import OPERATOR_TRANSLATION_VERIFIER_PROMPT_V1, OPERATOR_TRANSLATOR_PROMPT_V1, build_request, section
 from app.llm.validation import StructuredLLM
 from app.persistence import Clock, ConcurrencyError, Database, OperatorTranslation, TranslationStatus
-from app.persistence.records import TranslationVerification
-from app.translation.fidelity import CHECKS, fidelity_problems
+from app.persistence.records import FindingResolution, TranslationFinding, TranslationVerification
+from app.translation.fidelity import CHECKS, assess, clean_candidate
 from app.translation.templates import approved_template
 
 S = TranslationStatus
@@ -90,6 +90,12 @@ class TranslationOutput(CoreModel):
     translation: Annotated[str, StringConstraints(max_length=24_000)]
 
 
+class FindingAnswer(CoreModel):
+    finding_id: Annotated[str, StringConstraints(max_length=8)]
+    preserved: bool
+    explanation: Annotated[str, StringConstraints(max_length=300)] = ""
+
+
 class TranslationVerdict(CoreModel):
     """The verifier's answer (model output about untrusted text: only the deterministic acceptance rule
     below decides)."""
@@ -102,10 +108,12 @@ class TranslationVerdict(CoreModel):
     nothing_added: bool
     prices_and_conditions_preserved: bool
     problems: Annotated[list[Annotated[str, StringConstraints(max_length=300)]], Field(max_length=10)] = []
+    finding_resolutions: Annotated[list[FindingAnswer], Field(max_length=10)] = []
 
 
-def verdict_problem(verdict: TranslationVerdict) -> str | None:
-    """None when the verification accepts the translation, else the stable rejection code."""
+def verdict_problem(verdict: TranslationVerdict, findings: tuple[TranslationFinding, ...] = ()) -> str | None:
+    """None when the verification accepts the translation, else the stable rejection code. Every advisory finding
+    must be resolved explicitly, exactly once, as preserved; anything else rejects."""
     unconfirmed = [code for name, code in POINTS if not getattr(verdict, name)]
     if verdict.verdict != "FAITHFUL":
         return f"SEMANTIC:{verdict.verdict}" + (f":{','.join(unconfirmed)}" if unconfirmed else "")
@@ -113,6 +121,14 @@ def verdict_problem(verdict: TranslationVerdict) -> str | None:
         return "SEMANTIC:INCONSISTENT:" + ",".join(unconfirmed)  # "faithful", yet a point is not confirmed
     if any(p.strip() for p in verdict.problems):
         return "SEMANTIC:PROBLEMS_REPORTED"
+    expected = {f.finding_id: f.code for f in findings}
+    answered = [r.finding_id for r in verdict.finding_resolutions]
+    if sorted(answered) != sorted(expected):  # a finding left unresolved, resolved twice, or one that was never raised
+        missing = sorted(set(expected) - set(answered)) or sorted(set(answered) ^ set(expected)) or ["DUPLICATE"]
+        return "SEMANTIC:UNRESOLVED_FINDING:" + ",".join(missing)
+    refused = sorted(f"{r.finding_id}({expected[r.finding_id]})" for r in verdict.finding_resolutions if not r.preserved)
+    if refused:
+        return "SEMANTIC:FINDING_NOT_PRESERVED:" + ",".join(refused)
     return None
 
 
@@ -251,14 +267,17 @@ class TranslationWorker:
             return self._failed(row, token, exc.code.value, verifying=False)
         except Exception:  # noqa: BLE001 - an unexpected adapter failure: bounded retry, nothing invented
             return self._failed(row, token, "TEMPORARY_PROVIDER_ERROR", verifying=False)
-        candidate = result.output.translation.strip()
+        candidate = clean_candidate(text, result.output.translation)  # formatting artifacts only, never meaning
         provenance = {"translator_provider": result.metadata.provider_name, "translator_model": result.metadata.model_name,
                       "translator_output_hash": result.metadata.output_hash}
-        problems = fidelity_problems(text, candidate, self._config.target_locale)
+        problems, findings = assess(text, candidate, self._config.target_locale)
         if problems:
             return self._settle(row, token, S.FAILED_FINAL, failure_code="FIDELITY:" + ",".join(problems),
                                 candidate_text=candidate or None, **provenance)
-        outcome = self._settle(row, token, S.VERIFYING, candidate_text=candidate, checks=CHECKS, failure_code=None, **provenance)
+        numbered = tuple(TranslationFinding(finding_id=f"F{n}", code=f.code, detail=f.detail)
+                         for n, f in enumerate(findings, start=1))
+        outcome = self._settle(row, token, S.VERIFYING, candidate_text=candidate, checks=CHECKS, findings=numbered,
+                               failure_code=None, **provenance)
         return "verifying" if outcome == "settled" else outcome
 
     def _verify(self, row: OperatorTranslation, token: str, text: str) -> str:
@@ -266,6 +285,8 @@ class TranslationWorker:
         sections = [
             section(SectionKind.TRUSTED_METADATA, "languages",
                     {"source_language": row.source_locale or "unknown", "target_language": self._config.target_locale}),
+            section(SectionKind.TRUSTED_METADATA, "points_to_check",
+                    [{"id": f.finding_id, "check": f.code, "description": f.detail} for f in row.findings]),
             section(SectionKind.UNTRUSTED_DATA, "original", text),
             section(SectionKind.UNTRUSTED_DATA, "translation", row.candidate_text),
         ]
@@ -279,10 +300,13 @@ class TranslationWorker:
         except Exception:  # noqa: BLE001
             return self._failed(row, token, "TEMPORARY_PROVIDER_ERROR", verifying=True)
         verdict, meta = result.output, result.metadata
-        problem = verdict_problem(verdict)
+        problem = verdict_problem(verdict, row.findings)
+        resolutions = tuple(FindingResolution(finding_id=r.finding_id, preserved=r.preserved, explanation=r.explanation.strip())
+                            for r in verdict.finding_resolutions if r.finding_id in {f.finding_id for f in row.findings})
         verification = TranslationVerification(
             verdict=verdict.verdict, **{name: getattr(verdict, name) for name, _ in POINTS},
-            problems=tuple(p.strip() for p in verdict.problems if p.strip()), accepted=problem is None,
+            problems=tuple(p.strip() for p in verdict.problems if p.strip()), finding_resolutions=resolutions,
+            accepted=problem is None,
             prompt_id=VERIFIER.prompt_id, prompt_version=VERIFIER.version, provider_name=meta.provider_name,
             model_name=meta.model_name, output_hash=meta.output_hash, verified_at=self._clock.now())
         if problem is not None:

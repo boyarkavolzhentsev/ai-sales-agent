@@ -128,7 +128,7 @@ def test_translate_then_verify_then_the_card_shows_the_translation_first_and_all
     run = pc.c.app.operator_translate_tick()
     assert (run.completed, run.failed_final) == (2, 0) and (llm.count(TRANSLATE), llm.count(VERIFY)) == (2, 2)
     for row in rows(pc):
-        assert row.status is TranslationStatus.COMPLETED and len(row.checks) == 12 and row.prompt_version == "1+1"
+        assert row.status is TranslationStatus.COMPLETED and len(row.checks) == 11 and row.prompt_version == "1+2"
         assert row.verification is not None and row.verification.accepted and row.verification.verdict == "FAITHFUL"
         assert (row.translator_provider, row.verification.provider_name) == ("stub", "stub") and row.translator_output_hash
     synced = pc.c.sync()
@@ -696,3 +696,56 @@ def test_a_source_that_changed_before_the_verification_is_never_verified(tmp_pat
     [final] = [r for r in rows(pc) if r.translation_id == row.translation_id]
     assert final.failure_code == "SOURCE_CHANGED" and final.translated_text is None and llm.count(VERIFY) == 0
     del result
+
+
+# ---- Hybrid validation (Stage 22d): findings go to the verifier, which must resolve each one ----------------------
+
+
+def reworded(text: str) -> str:
+    """The faithful translation, with the closing sentence of the draft reworded so that a condition marker differs
+    (the meaning is the same: an advisory finding, not a hard problem)."""
+    return FAITHFUL[text].replace("Ми із задоволенням", "Ми без жодних проблем і із задоволенням") if text == DA_DRAFT \
+        else FAITHFUL[text]
+
+
+def test_an_advisory_finding_reaches_the_verifier_and_a_resolved_one_is_accepted(tmp_path: Path) -> None:
+    pc = uk(tmp_path)
+    drafted(pc)
+    llm = stub(pc, translate=reworded, verify=lambda original, translation: verdict())
+    run = pc.c.app.operator_translate_tick()
+    assert run.completed == 2 and llm.count(VERIFY) == 2
+    [with_findings] = [r for r in rows(pc) if r.findings]
+    assert [f.code for f in with_findings.findings] == ["NEGATIONS", "CONDITIONS"]
+    given = [points for points in llm.points if points]  # only the reworded draft had something to check
+    assert len(given) == 1 and [(x["id"], x["check"]) for x in given[0]] == [("F1", "NEGATIONS"), ("F2", "CONDITIONS")]
+    assert with_findings.verification is not None and [r.finding_id for r in with_findings.verification.finding_resolutions] \
+        == ["F1", "F2"]
+
+
+@pytest.mark.parametrize(("resolutions", "code"), [
+    ([], "SEMANTIC:UNRESOLVED_FINDING:F1,F2"),
+    ([{"finding_id": "F1", "preserved": True}, {"finding_id": "F2", "preserved": False}],
+     "SEMANTIC:FINDING_NOT_PRESERVED:F2(CONDITIONS)"),
+])
+def test_an_unresolved_or_refused_finding_rejects_and_approval_stays_blocked(tmp_path: Path, resolutions: list[Any],
+                                                                             code: str) -> None:
+    pc = uk(tmp_path)
+    result, card = drafted(pc)
+    stub(pc, translate=reworded,
+         verify=lambda original, translation: verdict(resolutions=resolutions) if original == DA_DRAFT else verdict())
+    pc.c.app.operator_translate_tick()
+    [failed] = [r for r in rows(pc) if r.status is TranslationStatus.FAILED_FINAL]
+    assert failed.failure_code == code and failed.translated_text is None
+    outbound_id = result["draft"].outbound_id
+    pc.c.telegram.press(ALICE_CHAT, encode(Action.APPROVE_DRAFT, outbound_id, 1), message_id=card.message_id)
+    assert pc.c.sync().outcomes == {"TRANSLATION_UNVERIFIED": 1} and approvals(pc, outbound_id) == 0
+
+
+def test_a_hard_problem_never_reaches_the_verifier_even_with_findings(tmp_path: Path) -> None:
+    pc = uk(tmp_path)
+    drafted(pc)
+    llm = stub(pc, translate=lambda text: reworded(text).replace("З повагою", "З повагою, 15 DKK") if text == DA_DRAFT
+               else FAITHFUL[text])
+    pc.c.app.operator_translate_tick()
+    [failed] = [r for r in rows(pc) if r.status is TranslationStatus.FAILED_FINAL]
+    assert failed.failure_code.startswith("FIDELITY:NUMBERS") and llm.count(VERIFY) == 1  # type: ignore[union-attr]

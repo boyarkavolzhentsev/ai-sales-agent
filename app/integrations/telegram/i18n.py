@@ -476,6 +476,8 @@ UK_CODES: dict[str, str] = {
     "NOT_EMPTY": "порожній переклад", "LENGTH": "довжина", "TARGET_LANGUAGE": "мова перекладу", "NUMBERS": "числа",
     "CURRENCIES": "валюти", "PERCENT": "відсотки", "EMAILS": "адреси e-mail", "URLS": "посилання", "MONTHS": "місяці",
     "WEEKDAYS": "дні тижня", "NEGATIONS": "заперечення", "CONDITIONS": "умови послуг",
+    "VAT_CONTRADICTION": "ПДВ: включено чи ні — суперечність", "UNRESOLVED_FINDING": "перевірка не розглянула зауваження",
+    "FINDING_NOT_PRESERVED": "зауваження не підтверджено",
 }
 
 _CODE = re.compile(r"^[A-Z][A-Z0-9_]*(?::[A-Za-z0-9_.,:-]+)?$")

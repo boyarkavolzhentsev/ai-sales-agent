@@ -479,6 +479,23 @@ class TranslationStatus(StrEnum):
     FAILED_FINAL = "FAILED_FINAL"  # a failed check, a rejected or uncertain verification, a changed source, or attempts exhausted
 
 
+class TranslationFinding(CoreModel):
+    """An advisory difference the deterministic checks found (a negation or a condition worded differently): the
+    verifier must resolve it explicitly before the translation can be accepted."""
+
+    finding_id: Annotated[str, StringConstraints(pattern=r"^F[0-9]{1,2}$")]
+    code: NonEmptyStr
+    detail: Annotated[str, StringConstraints(min_length=1, max_length=600)]
+
+
+class FindingResolution(CoreModel):
+    """The verifier's resolution of one finding: whether the meaning is preserved despite the wording."""
+
+    finding_id: Annotated[str, StringConstraints(pattern=r"^F[0-9]{1,2}$")]
+    preserved: bool
+    explanation: Annotated[str, StringConstraints(max_length=300)] = ""  # model output: audit only, never shown
+
+
 class TranslationVerification(CoreModel):
     """The independent semantic verification of one candidate translation (Stage 22c hardening): a
     separate model call with its own prompt, comparing the original with the candidate. Accepted only
@@ -492,6 +509,7 @@ class TranslationVerification(CoreModel):
     nothing_added: bool
     prices_and_conditions_preserved: bool
     problems: tuple[Annotated[str, StringConstraints(max_length=300)], ...] = ()  # model output: audit only, never shown
+    finding_resolutions: tuple[FindingResolution, ...] = ()
     accepted: bool
     prompt_id: NonEmptyStr
     prompt_version: NonEmptyStr
@@ -532,7 +550,8 @@ class OperatorTranslation(CoreModel):
     claimed_by: NonEmptyStr | None = None
     candidate_text: NonEmptyStr | None = None
     translated_text: NonEmptyStr | None = None
-    checks: tuple[NonEmptyStr, ...] = ()  # the deterministic fidelity checks the candidate passed
+    checks: tuple[NonEmptyStr, ...] = ()  # the hard deterministic checks the candidate passed
+    findings: tuple[TranslationFinding, ...] = ()  # the advisory differences the verifier had to resolve
     verification: TranslationVerification | None = None
     failure_code: NonEmptyStr | None = None  # a stable code, never provider text
     translator_provider: NonEmptyStr | None = None  # the provider and model that actually translated

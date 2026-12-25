@@ -178,18 +178,35 @@ Never commit the token or client file (`.gitignore` covers `.local/`, `token*.js
      text; needs the LLM provider), its own scheduled process, never by `operator-sync` or
      `service-tick`, so neither a button press nor Telegram polling ever waits for a model. Each
      translation is two durable steps, each claimed before its one call and retried on its own
-     (backoff, at most 5 attempts per step): (1) translate, then deterministic checks: numbers,
-     currencies, percentages, email addresses, URLs, months, weekdays, negations and service
-     conditions (included / extra / without, minimum / maximum, per hour / day / week / month,
-     free, discount, VAT, cancellation, guarantee) must match the original; (2) an independent
-     verification call (its own prompt; it never sees the translator's) compares the original
-     with the translation for meaning, factual claims, negations, omissions, additions, prices and
-     commercial conditions. Only a `FAITHFUL` verdict with every point confirmed and no problem
-     reported is accepted; `NOT_FAITHFUL`, `UNCERTAIN` or an inconsistent answer rejects it for
-     good. Results, verdicts and provenance are stored (schema v15, `operator_translations`) and a
-     verified translation is reused for the same exact text, language, prompt versions and model
-     without another call. The verification is the same configured model: it lowers, but cannot
-     remove, the chance of a wrong translation, so the original is always on the card.
+     (backoff, at most 5 attempts per step):
+     1. **Translate**, remove formatting artifacts that cannot change meaning (an echoed prompt
+        escape such as `<`, one pair of decorative outer quotes), then run the **hybrid
+        deterministic validation**:
+        - *Hard checks* reject outright, on objective facts only, after normalizing equivalent
+          formats: numbers ("2 400" = "2400" = "2.400", "07:30" = "7.30", "18:00" = "kl. 18", m² is a
+          unit, decimals and thousands groups are never confused), currencies ("DKK" = "kr." =
+          "крон"), percentages, email addresses, URLs, months (English "May" only next to a day or
+          year), weekdays (every Ukrainian and Russian case form, "що-" = every, "weekend" = Saturday
+          and Sunday), the target language, the length, and an explicit VAT contradiction (excluded
+          vs included, however it is worded).
+        - *Advisory findings* are lexical differences that legitimately vary with wording:
+          negations, commercial and service conditions (included / extra / without, minimum /
+          maximum, frequencies, free of charge, discount, VAT, cancellation, guarantee) and a
+          Wednesday written with a word that can also mean "environment" (среда / середа). Each
+          becomes a numbered finding (F1, F2, ...) stored with the candidate; none rejects by itself.
+     2. **Verify independently**: a separate call with its own prompt (it never sees the
+        translator's) compares the original with the translation for meaning, factual claims,
+        negations, omissions, additions, prices and commercial conditions, and receives the
+        findings as points to check. A translation is accepted only on a `FAITHFUL` verdict with
+        every point confirmed, no problem reported, and **every finding resolved explicitly, once,
+        as preserved**. `NOT_FAITHFUL`, `UNCERTAIN`, an inconsistent answer, or a finding left
+        unresolved, resolved twice, invented or not preserved rejects it for good.
+     Results, findings, resolutions, verdicts and provenance are stored (schema v15,
+     `operator_translations`), and a verified translation is reused for the same exact text,
+     language, prompt versions and model without another call. Validated live (Stage 22d G2) on an
+     independently prepared dataset: 29 of 30 faithful translations accepted, 0 of 79 incorrect
+     ones. The verification uses the same configured model: it lowers, but cannot remove, the
+     chance of a wrong translation, so the original is always on the card.
    - Until both are verified the card says `Переклад готується…` (or, final, `Переклад
      недоступний: <reason> (<code>)`), shows no approve button, and **an approval is refused by
      the action handler** (whatever button or callback asked) with the reason; rejecting is always
